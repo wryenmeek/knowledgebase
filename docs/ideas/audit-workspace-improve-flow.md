@@ -280,6 +280,57 @@ This is illustrative — Phase 4's real classifier produces the binding output.
 
 ---
 
+## Telemetry Evidence Planes (multi-plane contract, #425)
+
+Added 2026-11-28 for [#425](https://github.com/wryenmeek/knowledgebase/issues/425). Earlier sections of this plan say "telemetry" as if it were one uniform datasource. It is not. The sibling `vscode-genai` reset work (wryenmeek/vscode-genai#1631 through wryenmeek/vscode-genai#1636) separated three local evidence planes with different field coverage. The remaining friction-query and validation work in this plan (open slices #196, #207, #212) must name the plane it uses and must not treat one plane as a substitute for another.
+
+Every field below was checked against a repo-local reader: `.github/skills/audit-knowledgebase-workspace/logic/friction_queries.py` for plane A, and `scripts/analysis/cost_baseline.py` for planes B and C. A field that no repo-local code reads is marked **unverified**.
+
+### Plane matrix
+
+| Plane | Available fields actually used (repo-verified) | Friction query families it can back | Known gaps |
+|---|---|---|---|
+| **A. Session history:** Copilot CLI `session_store`, queried through `session_store_sql` | `sessions.id`, `sessions.repository`; `turns.session_id`, `turns.timestamp`, `turns.user_message`; `events.session_id`, `events.type` (`'tool.execution_complete'`), `events.timestamp`, `events.tool_start_name`, `events.tool_complete_call_id`, `events.tool_complete_success`; `tool_requests.session_id`, `tool_requests.tool_call_id`, `tool_requests.arguments_json`; `session_refs.session_id`, `session_refs.ref_type` (`'commit'`), `session_refs.ref_value`, `session_refs.created_at` | All five: `chronicle_commits`, `repeated_user_prompts`, `repeated_context_loads`, `hook_bypasses`, `retry_loops` | The templates do not filter by any surface or client column, and no such column is used, so it is **unverified** whether VS Code Copilot Chat sessions are written to `session_store`. Skill names come from a regex over `tool_requests.arguments_json`, which falls back to `'unknown'`. When both the primary and broader passes return zero rows, the result is `LIMITED_EVIDENCE` with the `session_store` telemetry-gap acknowledgment. That gap refers to this plane only. |
+| **B. VS Code Copilot Chat OTel:** `~/.copilot/traces/vscode-otel-*.jsonl` | Top-level `timestamp`; `attributes["event.name"] == "gen_ai.client.inference.operation.details"`; `gen_ai.request.model`; `gen_ai.usage.input_tokens`; `gen_ai.usage.output_tokens`; `gen_ai.usage.cache_read_input_tokens` or the alternate `gen_ai.usage.cached_input_tokens` | **None** of the five families as implemented. Supports only per-model inference counts, token totals, and cost aggregates (`collect_chat`). | No repo-local reader extracts prompt text, tool-call names, tool success or failure, tool arguments, skill invocations, commit refs, or repository identity. Whether the trace files contain these fields is **unverified**. Other OTel event names or span types are skipped by `_iter_otel_inferences`. |
+| **C. Copilot CLI local telemetry:** `~/.copilot/session-state/*/events.jsonl`, plus any CLI local OTel exporter output | `events.jsonl` with top-level `type` and `timestamp`. Event types read: `session.start` (`data.reasoningEffort`), `tool.execution_start` (`data.toolName`, `data.toolCallId`, `data.arguments.reasoning_effort` for `task`), `subagent.completed` (`data.agentName`, `data.model`, `data.totalTokens`, `data.durationMs`, `data.totalToolCalls`, `data.toolCallId`), and `session.shutdown` (`data.totalNanoAiu`). The CLI local OTel exporter has **no repo-local reader**, so all of its fields are **unverified**. | **None** of the five families as implemented. Supports per-(agent, model, effort) cost and subagent failure-heuristic aggregates (`collect_cli`). | No repo-local reader uses user-prompt text, tool-completion success, commit refs, or repository identity from `events.jsonl`. Re-deriving `repeated_context_loads` or `retry_loops` from `tool.execution_start` is possible in principle but **unverified**: no completion or success field is read today, and no join to `tool_requests.arguments_json` exists. CLI local OTel field coverage is **unverified** in its entirety. |
+
+### Query-family plane assignment
+
+| Friction family (`friction_queries.py`) | Backing plane | Required plane-A tables | OTel substitute? |
+|---|---|---|---|
+| `chronicle_commits` | Session history (A) | `session_refs`, `turns`, `sessions` | No. Neither B nor C exposes commit refs or user-prompt text in a repo-verified reader. |
+| `repeated_user_prompts` | Session history (A) | `turns`, `sessions` | No. Neither B nor C exposes user-prompt text in a repo-verified reader. |
+| `repeated_context_loads` | Session history (A) | `events`, `tool_requests`, `sessions` | No. Plane C `tool.execution_start` carries `toolName` and `arguments`, but no repo reader extracts skill loads from it (**unverified**). |
+| `hook_bypasses` | Session history (A) | `session_refs`, `turns`, `events`, `tool_requests`, `sessions` | No. |
+| `retry_loops` | Session history (A) | `events` (incl. `tool_complete_success`), `tool_requests`, `sessions` | No. No repo-verified OTel or `events.jsonl` field carries tool-completion success. |
+
+**Rule:** all five remaining friction families are **session-history-backed**. No family is **OTel-backed** today. If a future slice adds an OTel-backed family, it must name its plane, cite the repo-local reader that extracts each field it uses, and add a row to both tables above before any Phase 7 artifact relies on it.
+
+### Classifier expectations that over-assume local CLI OTel richness
+
+> [!WARNING]
+> **Callout 1 (Phase 4 friction signals).** The Phase 4 "`session_store_sql` query templates for friction signals" are plane-A queries. A `LIMITED_EVIDENCE` result does **not** mean "fall back to CLI OTel". Neither plane B nor plane C has a repo-verified field that can rebuild any of the five families. Treat limited-evidence as final for that run and do not backfill from OTel.
+
+> [!WARNING]
+> **Callout 2 (`retry_loops` / `hook_bypasses`).** These families rely on `events.tool_complete_success`, `tool_requests.arguments_json`, and `session_refs` commit refs. Do not expect equivalent signals from CLI local OTel or `events.jsonl` until a repo-local reader proves they exist. Until then, they are **unverified**.
+
+> [!WARNING]
+> **Callout 3 (Phase 7 VS Code run).** Phase 7 expects friction-driven findings "on both surfaces". It is **unverified** whether a VS Code Copilot Chat session populates plane A. Plane B carries only inference and token data. A VS Code dry-run report can therefore legitimately run in limited-evidence mode for friction signals and still produce valid static (Locality 4 source-file) findings. Missing friction rows on VS Code do not count as a classifier failure.
+
+> [!WARNING]
+> **Callout 4 (Phase 1.5 compliance measurement, #196).** Sentinel-reproduction evidence is response or transcript content. No repo-verified OTel field (plane B or C) carries response text. Record the measurement from plane A or from a manual session transcript, never from OTel token counts.
+
+### Datasource provenance for Phase 7 validation artifacts
+
+These requirements apply to every Phase 7 artifact (#212) and to the QA-gate artifacts that feed it (#207, #196): dry-run report JSON, captured markdown, set-equivalence computation, and retro tally rows.
+
+1. **Every artifact records its evidence plane.** Add a top-level `evidence_provenance` object to the captured report. Proposed fields: `surface` (`cli` | `vscode`); `evidence_planes` (list drawn from `session_store`, `vscode_otel`, `cli_session_events`, `cli_local_otel`, `manual_transcript`, `static_repo_files`); `friction_query_mode` (the `run_two_pass` `mode` value: `primary` | `broader` | `limited-evidence`, recorded per friction family); `captured_at`; and `source_locator` (session id or trace-file glob, with no secrets and no raw prompt text). This object is a **proposed artifact-capture convention**. It is not yet a field in `.github/skills/audit-knowledgebase-workspace/schema/finding.schema.json`, and adding it to the schema needs its own slice.
+2. **Compare outcome parity, not raw-plane equivalence.** The CLI and VS Code reports are compared on the existing `{source_file, source_section, proposed_destination, deletion_candidate_or_none}` outcome tuples. Do not require the two surfaces to have read the same plane or produced the same raw rows. A VS Code report built on `vscode_otel` and `static_repo_files` is still compared against a CLI report built on `session_store` at the outcome level.
+3. **Read overlap together with provenance.** When the cross-surface overlap is below 80%, the follow-up issue records both surfaces' `evidence_planes` and per-family `friction_query_mode`. This separates a classifier gap from a plane-coverage gap. CLI remains canonical (Decision Q9).
+4. **Plane-independent tallies stay plane-independent.** The Decision Q11 `cache_false_negatives_caught_late` tally is computed by diffing successive report JSON. It still records `evidence_provenance` so that runs with different plane mixes are not mistaken for cache false-negatives.
+
+---
+
 ## Implementation Phases
 
 > **Numbering note.** Phase 0 is an enhancement spike. Mechanism A is HSI-validated and ships unconditionally; Phase 0 only determines whether Mechanism B is added as primary. Phase 0 outcome does **not** gate Phases 1–7.
@@ -403,7 +454,7 @@ The repo has no `.github/instructions/` directory today. Locality 1 mechanism ne
 ### Phase 4 — `logic/audit_workspace.py` classifier (hybrid algorithm) + matrix-row amendment
 
 - [ ] Replace the Phase 3 stub with the real classifier:
-    - `session_store_sql` query templates for friction signals (chronicle commits, repeated user prompts, repeated context loads, hook bypasses, retry loops).
+    - `session_store_sql` query templates for friction signals (chronicle commits, repeated user prompts, repeated context loads, hook bypasses, retry loops). **All five are session-history-backed (plane A); none is OTel-backed.** See § Telemetry Evidence Planes, Callouts 1–2.
     - **10-bin classifier plus OutOfBand router** (input: friction signal; finding output: one of `Delete | Locality 0 | Locality 1 | Locality 2 | Locality 3a | Locality 3b | Locality 3c | Locality 3d | Locality 3e | Locality 4` + rationale + `compliance_risk` field + `expected_token_efficiency_rank` field + `cache_strategy` field + suggested artifact path). Output schema matches the Phase 3 canonical JSON block; OutOfBand is a separate routing record derived from cross-skill, agent, or prompt `suggested_artifact_path` values rather than a `proposed_destination` enum value. **Optimization objective (Decision Q5 revised):** for each finding, propose the tier that **minimizes expected token waste across the rule's actual usage pattern**, computed as `(estimated trigger frequency × per-fire cost)`. Not "find the lowest locality number" — find the cheapest *for this rule's expected trigger pattern*. The `compliance_risk` field (Decision Q4 revised) is `"deterministic"` (Locality 0 + Locality 3a/3b/3c/3d) or `"agent-dependent"` (Locality 1, Locality 2, Locality 3e, Locality 4 mechanism-A). Locality 1 demotions inherit Locality-2-equivalent compliance shape — dry-run report MUST surface this for every Locality 1 finding so the reviewer can decide whether the token-cost advantage justifies the compliance dependency. The `cache_strategy` field (Decision Q11) records which skill-corpus indexing strategy generated the finding (`"mtime_first_para"` baseline; `"hybrid_signature"` if Phase 7 retro escalates per K15 upgrade trigger) so successive runs can be diffed to detect late-caught false-negatives. **Locality 1 destination availability assumes CLI behavior verified by reading `app.js`** (no separate gating on Phase 1.5 — that spike measures agent compliance rate, not feature presence). Prompt MUST mention per-context Locality 1 globs (`scripts/kb/**`, `scripts/fleet/**`, `scripts/github_monitor/**`, `scripts/drive_monitor/**`, `scripts/ingest/**`, `scripts/validation/**`, `scripts/reporting/**`, `scripts/maintenance/**`, `scripts/context/**`, `scripts/hooks/**`, `.github/skills/**`, `.github/agents/**`, `wiki/**`, `schema/**`, `docs/decisions/**`, `tests/kb/**`) as **viable destinations the classifier may propose lazily** — but **do not pre-create empty instruction files** (Decision Q8).
     - **Hybrid deletion-candidate generator:**
         - **Stale (deterministic):** path/symbol extraction → `git ls-files` / `rg` check; issue ref extraction → `gh issue view --json state`; ADR-supersession walker over `docs/decisions/`.
@@ -495,7 +546,8 @@ The redirect intercepts only the explicit `/chronicle improve` invocation. The r
 - [ ] In a fresh CLI session, invoke `/chronicle improve` against the current `copilot-instructions.md` + `AGENTS.md`. Capture the dry-run report.
 - [ ] In a fresh VS Code Copilot Chat session, invoke `/audit-knowledgebase-workspace improve`. Capture the dry-run report.
 - [ ] **Expected output (both surfaces):** demotion proposals for the largest current Locality 4 occupants — at minimum the "Codebase-specific patterns," "Operational patterns," and protocol/directive entries enumerated in the illustrative table above. Each with cited rationale and a non-Locality-4 destination.
-- [ ] Compute set-equivalence between the two reports (parse each into `{source_file, source_section, proposed_destination, deletion_candidate_or_none}` tuples).
+- [ ] **Datasource provenance (#425).** Each captured report records the `evidence_provenance` object (surface, evidence planes, per-family `friction_query_mode`, capture time, source locator) defined in § Telemetry Evidence Planes. A VS Code run in limited-evidence mode for friction signals is valid (Callout 3).
+- [ ] Compute set-equivalence between the two reports (parse each into `{source_file, source_section, proposed_destination, deletion_candidate_or_none}` tuples). This is an **outcome-parity** comparison, not raw-plane equivalence. The surfaces are not expected to read the same evidence plane.
 - [ ] **Cross-surface conflict resolution (Decision Q9):** **CLI output is canonical**. Where VS Code disagrees, file follow-up classifier-improvement issues but do **not** block acceptance. Reasoning: CLI is the surface generating the chronicle ratchet, so CLI agreement is the load-bearing requirement.
 - [ ] **Acceptance:**
     - **Must-pass subset:** the illustrative-table entries appear in the **CLI report** with non-Locality-4 destinations and cited rationale.
@@ -580,6 +632,7 @@ The plan is **complete** when:
 - `docs/ideas/skill-size-refactoring.md` — adjacent concern (skill bloat, not instruction bloat)
 - `scripts/kb/github_customizations_graph.py` + `scripts/kb/github_customizations_freshness.py` — existing customization-surface tooling
 - `.github/workflows/github-customizations-freshness.yml` — existing freshness CI
+- `.github/skills/audit-knowledgebase-workspace/logic/friction_queries.py` and `scripts/analysis/cost_baseline.py` are the repo-local readers behind § Telemetry Evidence Planes. Sibling plane-reset references: wryenmeek/vscode-genai#1631 through wryenmeek/vscode-genai#1636.
 - HSI origin doc: `hot-springs-island/docs/planned-work/audit-workspace-improve-flow.md` (Locality 0/1/2/3 vocabulary, 5-step disqualification chain, deletion-candidate model)
 - VS Code customization docs:
     - <https://code.visualstudio.com/docs/agent-customization/custom-instructions>
