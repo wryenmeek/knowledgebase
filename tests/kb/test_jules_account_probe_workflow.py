@@ -14,8 +14,12 @@ safe to merge (Issue #349):
    workflow-level `env`.
 6. The notify step treats only `needs.probe.result == 'success'` as healthy;
    `cancelled` (job-level timeout), `timed_out`, `skipped`, and `failure`
-   never post "✅ Recovered" (Issue #799). Exercised by running the step's
-   shell script against a stubbed `gh`.
+   never post "✅ Recovered" (Issue #799). A `success` whose session scan
+   stopped at the deadline (or lacks scan metadata) is "inconclusive" and is
+   also never reported as recovered. Exercised by running the step's shell
+   script against a stubbed `gh`.
+7. The `scan` step exposes sanitized `stopReason`/`truncated`/`sessionsScanned`
+   job outputs and writes them to the step summary.
 
 Follows the per-workflow contract test pattern established by
 `tests/kb/test_jules_archive_stale_workflow.py`.
@@ -24,6 +28,7 @@ Follows the per-workflow contract test pattern established by
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -266,7 +271,13 @@ def _notify_script(notify_job: dict) -> str:
     return steps[0]["run"]
 
 
-def _run_notify(notify_job: dict, tmp_path: Path, probe_result: str, last_comment: str) -> list[str]:
+def _run_notify(
+    notify_job: dict,
+    tmp_path: Path,
+    probe_result: str,
+    last_comment: str,
+    scan: tuple[str, str, str] = ("exhausted", "false", "42"),
+) -> list[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -283,6 +294,9 @@ def _run_notify(notify_job: dict, tmp_path: Path, probe_result: str, last_commen
         "REPO": "o/r",
         "LAST_COMMENT": last_comment,
         "GH_COMMENT_LOG": str(log),
+        "SCAN_STOP_REASON": scan[0],
+        "SCAN_TRUNCATED": scan[1],
+        "SCAN_SESSIONS": scan[2],
     }
     proc = subprocess.run(
         ["bash", "-e", str(script)], env=env, capture_output=True, text=True, timeout=30
@@ -312,6 +326,86 @@ def test_success_after_failure_posts_recovered(notify_job: dict, tmp_path: Path)
     comments = _run_notify(notify_job, tmp_path, "success", "❌ Probe failed at earlier")
     assert len(comments) == 1, comments
     assert comments[0].startswith("✅ Recovered"), comments[0]
+    assert "stopReason=exhausted, truncated=false, sessionsScanned=42" in comments[0]
+
+
+def test_capped_scan_recovery_reports_truncation(notify_job: dict, tmp_path: Path) -> None:
+    comments = _run_notify(
+        notify_job, tmp_path, "success", "❌ Probe failed at earlier", ("maxSessions", "true", "500")
+    )
+    assert comments[0].startswith("✅ Recovered"), comments[0]
+    assert "stopReason=maxSessions, truncated=true, sessionsScanned=500" in comments[0]
+
+
+@pytest.mark.parametrize(
+    "scan",
+    [("deadline", "true", "3"), ("", "", ""), ("evil`$(id)`", "maybe", "1; rm")],
+)
+def test_success_with_incomplete_scan_is_inconclusive_not_recovered(
+    notify_job: dict, tmp_path: Path, scan: tuple[str, str, str]
+) -> None:
+    comments = _run_notify(notify_job, tmp_path, "success", "❌ Probe failed at earlier", scan)
+    assert len(comments) == 1, comments
+    assert comments[0].startswith("❌ Probe failed"), comments[0]
+    assert "probe-scan-inconclusive" in comments[0]
+    assert "✅ Recovered" not in comments[0]
+    # Untrusted job outputs are reduced to fixed enums before rendering.
+    assert "evil" not in comments[0] and "rm" not in comments[0]
+
+
+# ---------------------------------------------------------------------------
+# Scan-summary step (#799): exposes sanitized scan metadata
+# ---------------------------------------------------------------------------
+
+def _run_scan_step(probe_job: dict, tmp_path: Path, payload: str) -> tuple[dict, str]:
+    steps = [s for s in probe_job.get("steps", []) if s.get("id") == "scan"]
+    assert len(steps) == 1, "expected exactly one probe step with `id: scan`"
+    probe_output = tmp_path / "probe-output.json"
+    probe_output.write_text(payload, encoding="utf-8")
+    out = tmp_path / "out"
+    summary = tmp_path / "summary"
+    script = tmp_path / "scan.sh"
+    script.write_text(steps[0]["run"], encoding="utf-8")
+    proc = subprocess.run(
+        ["bash", "-e", str(script)],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "PROBE_OUTPUT": str(probe_output),
+            "GITHUB_OUTPUT": str(out),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    outputs = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    return outputs, summary.read_text(encoding="utf-8")
+
+
+def test_probe_job_exposes_scan_outputs(probe_job: dict) -> None:
+    outputs = probe_job.get("outputs", {})
+    for key in ("stop_reason", "truncated", "sessions_scanned"):
+        assert f"steps.scan.outputs.{key}" in str(outputs.get(key, "")), key
+
+
+def test_notify_reads_scan_outputs(workflow_text: str) -> None:
+    assert "needs.probe.outputs.stop_reason" in workflow_text
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
+def test_scan_step_reports_truncation_in_summary(probe_job: dict, tmp_path: Path) -> None:
+    payload = '{"scan": {"stopReason": "maxSessions", "truncated": true, "sessionsScanned": 500}}'
+    outputs, summary = _run_scan_step(probe_job, tmp_path, payload)
+    assert outputs == {"stop_reason": "maxSessions", "truncated": "true", "sessions_scanned": "500"}
+    assert "maxSessions" in summary and "lower bounds" in summary
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
+def test_scan_step_sanitizes_unexpected_values(probe_job: dict, tmp_path: Path) -> None:
+    payload = '{"scan": {"stopReason": "x\\nmalicious=1", "truncated": "yes", "sessionsScanned": "1; rm"}}'
+    outputs, _ = _run_scan_step(probe_job, tmp_path, payload)
+    assert outputs == {"stop_reason": "unknown", "truncated": "unknown", "sessions_scanned": "unknown"}
 
 
 def test_success_without_prior_failure_posts_nothing(notify_job: dict, tmp_path: Path) -> None:

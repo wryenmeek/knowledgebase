@@ -196,8 +196,21 @@ Surfaces source/session/quota state for the Jules account. Outputs a structured
 JSON envelope with: registered sources, active/inProgress session counts per
 source, ages of `inProgress` sessions, account totals, a `repoScoped` summary for
 `sources/github/wryenmeek/knowledgebase`, and `scan` metadata. The session scan
-is bounded (newest 500 sessions or 120 s, whichever comes first); when
-`scan.truncated` is `true`, totals are lower bounds (#799). No side effects.
+is bounded (first 500 sessions returned (assumed newest-first) or 120 s for
+the sources + sessions listing, whichever comes first); when `scan.truncated`
+is `true`, totals are lower bounds (#799). A `deadline` stop is inconclusive
+and is never reported as a recovery. No side effects.
+
+**Trade-off:** the account holds 1,000+ sessions, so the 500-session cap
+almost always truncates (`stopReason: maxSessions`). Old stuck `inProgress`
+sessions beyond the cap drop out of `totals` and `sessionsBySource`. The
+workflow surfaces `stopReason`/`truncated`/`sessionsScanned` in the step
+summary, a warning annotation, and tracking-issue comments. The installed
+`@google/jules-sdk` has no documented server-side state filter:
+`sessions({ filter })` takes an AIP-160 string documented only for
+`archived = true`, and `select({ where: { state } })` queries the local cache
+(populated by paging the same list). Use `archive-stale-sessions.ts` dry-run
+to find old stuck sessions.
 
 Requires `JULES_API_KEY`. Also available as a GitHub Actions workflow:
 **Actions → Jules Account Probe**.

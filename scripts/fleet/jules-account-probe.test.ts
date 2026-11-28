@@ -233,11 +233,23 @@ describe("jules-account-probe", () => {
  * Client whose session cursor yields `total` sessions (or, with `hangAfter`,
  * never resolves after that many) and records options and pull counts.
  */
-function makeInstrumentedClient(opts: { total: number; hangAfter?: number }) {
-  const state = { pulls: 0, returned: false, options: undefined as unknown };
+function makeInstrumentedClient(opts: {
+  total: number;
+  hangAfter?: number;
+  hangSources?: boolean;
+}) {
+  const state = { pulls: 0, returned: false, sessionsCalled: false, options: undefined as unknown };
   const client = {
-    sources: () => asyncFrom<Source>([]),
+    sources: () =>
+      opts.hangSources
+        ? {
+            [Symbol.asyncIterator]: () => ({
+              next: () => new Promise<IteratorResult<Source>>(() => {}),
+            }),
+          }
+        : asyncFrom<Source>([]),
     sessions: (options?: unknown) => {
+      state.sessionsCalled = true;
       state.options = options;
       return {
         [Symbol.asyncIterator]: () => ({
@@ -271,7 +283,8 @@ describe("jules-account-probe bounded pagination (#799)", () => {
 
     const result = await runAccountProbe(client, { maxSessions: 25 });
 
-    expect(state.pulls).toBe(25);
+    // 25 kept + 1 peek to confirm more sessions exist beyond the cap.
+    expect(state.pulls).toBe(26);
     expect(state.returned).toBe(true);
     expect(result.totals.sessions).toBe(25);
     expect(result.scan).toMatchObject({
@@ -287,7 +300,8 @@ describe("jules-account-probe bounded pagination (#799)", () => {
 
     const result = await runAccountProbe(client);
 
-    expect(state.pulls).toBe(DEFAULT_MAX_SESSIONS);
+    expect(state.pulls).toBe(DEFAULT_MAX_SESSIONS + 1);
+    expect(result.totals.sessions).toBe(DEFAULT_MAX_SESSIONS);
     expect(result.scan.truncated).toBe(true);
   });
 
@@ -301,6 +315,30 @@ describe("jules-account-probe bounded pagination (#799)", () => {
     expect(result.totals.sessions).toBe(3);
     expect(result.scan.stopReason).toBe("deadline");
     expect(result.scan.truncated).toBe(true);
+  });
+
+  test("a list of exactly maxSessions is exhausted, not truncated", async () => {
+    const { client, state } = makeInstrumentedClient({ total: 5 });
+
+    const result = await runAccountProbe(client, { maxSessions: 5 });
+
+    expect(state.pulls).toBe(5);
+    expect(result.totals.sessions).toBe(5);
+    expect(result.scan.stopReason).toBe("exhausted");
+    expect(result.scan.truncated).toBe(false);
+  });
+
+  test("a hung sources listing stops at the shared deadline", async () => {
+    const { client, state } = makeInstrumentedClient({ total: 10, hangSources: true });
+
+    const started = Date.now();
+    const result = await runAccountProbe(client, { deadlineMs: 50 });
+
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(state.sessionsCalled).toBe(false);
+    expect(result.scan.stopReason).toBe("deadline");
+    expect(result.scan.truncated).toBe(true);
+    expect(result.totals.sessions).toBe(0);
   });
 
   test("exhausted list is not truncated", async () => {
