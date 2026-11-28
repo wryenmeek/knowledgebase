@@ -137,7 +137,8 @@ def test_sweep_job_environment_gates_on_dry_run_false(workflow: dict) -> None:
     """The sweep job must gate dry_run=false on sweep-real-delete-approval environment.
 
     This is the mechanism that prevents any operator from bypassing dry-run
-    until issue #351 creates the sweep-real-delete-approval environment.
+    GitHub auto-creates referenced environments, so the gate holds only while
+    sweep-real-delete-approval has required reviewers (issue #351).
     """
     jobs = workflow.get("jobs", {})
     sweep_job = jobs.get("sweep", {})
@@ -230,7 +231,9 @@ def test_sweep_step_exists_in_job(workflow: dict) -> None:
 # Scheduled runs must stay dry-run (#796)
 # ---------------------------------------------------------------------------
 
-_NULL_COERCION_RE = re.compile(r"inputs\.dry_run\s*[!=]=\s*false")
+_NULL_COERCION_RE = re.compile(
+    r"inputs\.dry_run\s*[!=]=\s*'?false'?|'?false'?\s*[!=]=\s*inputs\.dry_run"
+)
 
 
 def _sweep_step_env(workflow: dict) -> dict:
