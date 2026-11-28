@@ -137,7 +137,8 @@ def test_sweep_job_environment_gates_on_dry_run_false(workflow: dict) -> None:
     """The sweep job must gate dry_run=false on sweep-real-delete-approval environment.
 
     This is the mechanism that prevents any operator from bypassing dry-run
-    until issue #351 creates the sweep-real-delete-approval environment.
+    GitHub auto-creates referenced environments, so the gate holds only while
+    sweep-real-delete-approval has required reviewers (issue #351).
     """
     jobs = workflow.get("jobs", {})
     sweep_job = jobs.get("sweep", {})
@@ -224,3 +225,30 @@ def test_sweep_step_exists_in_job(workflow: dict) -> None:
     assert "sweep_stale_bot_branches" in combined, (
         "sweep job must invoke scripts/maintenance/sweep_stale_bot_branches.py"
     )
+
+
+# ---------------------------------------------------------------------------
+# Scheduled runs must stay dry-run (#796)
+# ---------------------------------------------------------------------------
+
+_NULL_COERCION_RE = re.compile(
+    r"inputs\.dry_run\s*[!=]=\s*'?false'?|'?false'?\s*[!=]=\s*inputs\.dry_run"
+)
+
+
+def _sweep_step_env(workflow: dict) -> dict:
+    steps = workflow["jobs"]["sweep"]["steps"]
+    return next(s for s in steps if s.get("id") == "sweep")["env"]
+
+
+def test_no_null_coercing_dry_run_comparison(workflow_text: str) -> None:
+    """Comparing inputs.dry_run with false is unsafe: null == false is true."""
+    assert not _NULL_COERCION_RE.search(workflow_text)
+
+
+def test_scheduled_runs_resolve_to_dry_run(workflow: dict) -> None:
+    """INPUT_DRY_RUN and the environment must key on github.event_name."""
+    input_expr = str(_sweep_step_env(workflow)["INPUT_DRY_RUN"])
+    env_expr = str(workflow["jobs"]["sweep"]["environment"])
+    assert "github.event_name != 'workflow_dispatch' || inputs.dry_run" in input_expr
+    assert "github.event_name == 'workflow_dispatch' && !inputs.dry_run" in env_expr
