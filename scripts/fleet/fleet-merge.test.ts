@@ -2,8 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   clearIssueProgressLabelsAfterMerge,
   loadRedispatchSessions,
+  persistRedispatchSessions,
   restoreIssueForRedispatch,
 } from "./fleet-merge.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { testGitRunner, withFleetGitFixture } from "./github/fleet-git-fixture.test-helper.ts";
 import { PreflightFailureError } from "./github/mutation-diagnostics.ts";
 
 const originalFetch = globalThis.fetch;
@@ -99,5 +103,48 @@ describe("loadRedispatchSessions (#375)", () => {
       return JSON.stringify([{ taskId: "t", sessionId: "s" }]);
     };
     expect(loadRedispatchSessions("2026_06_20", { git })).toEqual([{ taskId: "t", sessionId: "s" }]);
+  });
+});
+
+describe("persistRedispatchSessions (#812)", () => {
+  const DATE = "2026_06_20";
+  const SESSIONS = [{ taskId: "task-one", sessionId: "s-new" }];
+  const quiet = { log: () => {}, warn: () => {}, sleep: async () => {} };
+
+  test("writes the local copy and pushes the mapping to fleet-state, not main", async () => {
+    await withFleetGitFixture("redispatch-persist", {}, async (fx) => {
+      const fleetDir = path.join(fx.repo, ".fleet", DATE);
+      fs.mkdirSync(fleetDir, { recursive: true });
+
+      const result = await persistRedispatchSessions(DATE, fleetDir, SESSIONS, {
+        git: testGitRunner(fx.repo),
+        ...quiet,
+      });
+
+      expect(result.status).toBe("pushed");
+      expect(JSON.parse(fs.readFileSync(path.join(fleetDir, "sessions.json"), "utf8"))).toEqual(SESSIONS);
+      expect(JSON.parse(fx.originShow(`fleet-state:.fleet/${DATE}/sessions.json`) ?? "null")).toEqual(SESSIONS);
+      expect(fx.originShow(`main:.fleet/${DATE}/sessions.json`)).toBeNull();
+    });
+  });
+
+  test("fails closed when the push is rejected but keeps the local copy for reruns", async () => {
+    await withFleetGitFixture("redispatch-persist-fail", {}, async (fx) => {
+      const fleetDir = path.join(fx.repo, ".fleet", DATE);
+      fs.mkdirSync(fleetDir, { recursive: true });
+      const base = testGitRunner(fx.repo);
+
+      await expect(
+        persistRedispatchSessions(DATE, fleetDir, SESSIONS, {
+          git: (args, input) => {
+            if (args.includes("push")) throw new Error("remote rejected");
+            return base(args, input);
+          },
+          ...quiet,
+        })
+      ).rejects.toThrow("after 3 attempts");
+      expect(JSON.parse(fs.readFileSync(path.join(fleetDir, "sessions.json"), "utf8"))).toEqual(SESSIONS);
+      expect(fx.originShow(`fleet-state:.fleet/${DATE}/sessions.json`)).toBeNull();
+    });
   });
 });

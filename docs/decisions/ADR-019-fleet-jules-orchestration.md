@@ -384,8 +384,9 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
   **never** written to `main`.
 - A single reader helper, `scripts/fleet/github/fleet-state.ts`
   (`readFleetSessions`), reads the local `.fleet/<date>/sessions.json` first
-  when it exists (it is fresher: `fleet-merge.ts` redispatch rewrites only
-  the local copy, and CI checkouts of `main` never carry live-date mappings),
+  when it exists (it is fresher within a run: `fleet-merge.ts` redispatch
+  writes the local copy before pushing it, and CI checkouts of `main` never
+  carry live-date mappings),
   otherwise fetches `refs/heads/fleet-state` with an explicit refspec (logging
   a warning if the fetch fails) and reads the file via `git show`. It
   validates the date before building any path or ref and throws on malformed
@@ -398,6 +399,28 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
   schema-checked, and a tampered mapping can at most mis-join a session to an
   issue listed in `issue_tasks.json` on protected `main`, never introduce an
   arbitrary issue number.
+- Issue #812 (same date, amended in place) closes the two gaps this amendment
+  originally deferred:
+  - **Redispatch write-back.** `fleet-merge.ts` redispatch now calls
+    `persistRedispatchSessions`, which writes the local copy and then
+    `persistFleetSessions` in `scripts/fleet/github/fleet-state.ts`. The helper
+    validates the date and mapping, fetches `refs/heads/fleet-state` with the
+    explicit refspec, builds a commit on the fetched tip with git plumbing
+    (`hash-object`/`mktree`/`commit-tree`, so `HEAD`, the index, and the
+    working tree are untouched), and pushes with
+    `git push origin -- <commit>:refs/heads/fleet-state`, retrying rejected
+    pushes up to 3 times from a fresh fetch. A missing `fleet-state` branch or
+    a push that fails every attempt throws and aborts the merge run (fail
+    closed). It lives in the helper rather than a `fleet-merge.yml` step
+    because `fleet-merge.yml` never runs `fleet-merge.ts`; the script runs
+    only from an operator checkout (`bun run merge`).
+  - **Workflow conflict recovery.** Both conflict-recovery blocks in
+    `fleet-merge.yml` replace the "newest local `.fleet/` dir + `jq`" lookup
+    with `scripts/fleet/resolve-task-prompt.ts`, which resolves
+    `sessionId -> taskId` through `readFleetSessions` (same local-then-
+    `fleet-state` order) across the newest 30 planning dates and takes the
+    prompt only from `issue_tasks.json` on the `main` checkout. An unmapped
+    session prints nothing, so the existing PR-body fallback still applies.
 
 ### What did not change
 
@@ -407,9 +430,10 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
 - Missing mappings still fail closed: archive `--apply` refuses current-repo
   sessions it cannot join to an issue, and `fleet-merge.ts` redispatch throws a
   preflight failure.
-- The redispatch write-back in `fleet-merge.ts` and the inline conflict-recovery
-  path in `fleet-merge.yml` still use the local checkout only; pushing those to
-  `fleet-state` is follow-up work.
+- The inline `bun -e` re-dispatch in `fleet-merge.yml` conflict recovery still
+  does not record the new Jules session in the `fleet-state` mapping, so
+  archive joins for those sessions fall back to the fail-closed skip; this is
+  tracked as follow-up work.
 
 ## References
 

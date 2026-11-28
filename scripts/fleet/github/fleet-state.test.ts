@@ -6,9 +6,15 @@ import {
   createGitRunner,
   FLEET_STATE_FETCH_REFSPEC,
   fleetSessionsRelativePath,
+  persistFleetSessions,
   readFleetSessions,
   type GitRunner,
 } from "./fleet-state.ts";
+import {
+  git as fixtureGit,
+  testGitRunner,
+  withFleetGitFixture,
+} from "./fleet-git-fixture.test-helper.ts";
 
 const TEST_WORKDIR_ROOT = path.resolve(import.meta.dir, "..", ".test-workdirs");
 const DATE = "2026_06_20";
@@ -161,5 +167,141 @@ describe("readFleetSessions", () => {
       expect(result?.sessions).toEqual([{ taskId: "task-one", sessionId: "s-1" }]);
       expect(readFleetSessions("2026_01_01", { git: createGitRunner(clone) })).toBeNull();
     });
+  });
+});
+
+describe("persistFleetSessions (#812)", () => {
+  const SESSIONS = [{ taskId: "task-one", sessionId: "s-2" }];
+  const REL = `.fleet/${DATE}/sessions.json`;
+  const quiet = { log: () => {}, warn: () => {}, sleep: async () => {} };
+
+  test("commits the mapping onto fleet-state only, leaving HEAD, index, and main untouched", async () => {
+    await withFleetGitFixture("persist-push", {}, async (fx) => {
+      const headBefore = fixtureGit(fx.repo, "rev-parse", "HEAD");
+      const mainBefore = fx.originShow("main");
+
+      const result = await persistFleetSessions(DATE, SESSIONS, { git: testGitRunner(fx.repo), ...quiet });
+
+      expect(result.status).toBe("pushed");
+      expect(result.attempts).toBe(1);
+      expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual(SESSIONS);
+      expect(fx.originShow("fleet-state:.fleet/.pending_session")).toBe("1\nmain\n2026_06_20\n");
+      expect(fx.originShow(`main:${REL}`)).toBeNull();
+      expect(fx.originShow("main")).toBe(mainBefore);
+      expect(fixtureGit(fx.repo, "rev-parse", "HEAD")).toBe(headBefore);
+      expect(fixtureGit(fx.repo, "status", "--porcelain")).toBe("");
+    });
+  });
+
+  test("is a no-op when fleet-state already holds the mapping", async () => {
+    await withFleetGitFixture("persist-idempotent", {}, async (fx) => {
+      const runner = testGitRunner(fx.repo);
+      const first = await persistFleetSessions(DATE, SESSIONS, { git: runner, ...quiet });
+
+      const second = await persistFleetSessions(DATE, SESSIONS, { git: runner, ...quiet });
+
+      expect(second.status).toBe("unchanged");
+      expect(second.commit).toBe(first.commit);
+    });
+  });
+
+  test("overwrites a stale mapping for the same date and keeps sibling dates", async () => {
+    const other = `.fleet/2026_06_19/sessions.json`;
+    await withFleetGitFixture(
+      "persist-overwrite",
+      { fleetState: { [REL]: "[]", [other]: '[{"taskId":"x","sessionId":"y"}]' } },
+      async (fx) => {
+        await persistFleetSessions(DATE, SESSIONS, { git: testGitRunner(fx.repo), ...quiet });
+
+        expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual(SESSIONS);
+        expect(fx.originShow(`fleet-state:${other}`)).toBe('[{"taskId":"x","sessionId":"y"}]');
+      }
+    );
+  });
+
+  test("retries a rejected push from a fresh fetch and preserves concurrent fleet-state writes", async () => {
+    await withFleetGitFixture("persist-retry", {}, async (fx) => {
+      const base = testGitRunner(fx.repo);
+      let raced = false;
+      const pushes: string[][] = [];
+      const runner: GitRunner = (args, input) => {
+        if (args.includes("push")) {
+          pushes.push(args);
+          if (!raced) {
+            raced = true;
+            fx.advanceFleetState({ ".fleet/.pending_session": "2\nmain\n2026_06_21\n" });
+          }
+        }
+        return base(args, input);
+      };
+      const delays: number[] = [];
+
+      const result = await persistFleetSessions(DATE, SESSIONS, {
+        git: runner,
+        retryDelayMs: 7,
+        log: () => {},
+        warn: () => {},
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      });
+
+      expect(result).toMatchObject({ status: "pushed", attempts: 2 });
+      expect(delays).toEqual([7]);
+      expect(fx.originShow("fleet-state:.fleet/.pending_session")).toBe("2\nmain\n2026_06_21\n");
+      expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual(SESSIONS);
+      for (const args of pushes) {
+        const separator = args.indexOf("--");
+        expect(separator).toBeGreaterThan(-1);
+        expect(args.slice(separator + 1)).toEqual([expect.stringMatching(/^[0-9a-f]{40}:refs\/heads\/fleet-state$/)]);
+      }
+    });
+  });
+
+  test("fails closed after every push attempt is rejected", async () => {
+    await withFleetGitFixture("persist-exhausted", {}, async (fx) => {
+      const base = testGitRunner(fx.repo);
+      const runner: GitRunner = (args, input) => {
+        if (args.includes("push")) throw new Error("remote rejected");
+        return base(args, input);
+      };
+      const warnings: string[] = [];
+
+      await expect(
+        persistFleetSessions(DATE, SESSIONS, {
+          git: runner,
+          log: () => {},
+          warn: (m) => warnings.push(m),
+          sleep: async () => {},
+        })
+      ).rejects.toThrow("after 3 attempts");
+      expect(warnings).toHaveLength(3);
+      expect(fx.originShow(`fleet-state:${REL}`)).toBeNull();
+    });
+  });
+
+  test("fails closed when the fleet-state branch does not exist", async () => {
+    await withFleetGitFixture("persist-no-branch", { fleetState: null }, async (fx) => {
+      await expect(
+        persistFleetSessions(DATE, SESSIONS, { git: testGitRunner(fx.repo), ...quiet })
+      ).rejects.toThrow();
+      expect(fx.originShow(`main:${REL}`)).toBeNull();
+    });
+  });
+
+  test("rejects an invalid date or malformed mapping before touching git", async () => {
+    const calls: string[][] = [];
+    const runner: GitRunner = (args) => {
+      calls.push(args);
+      return "";
+    };
+
+    await expect(persistFleetSessions("2026_06_20/../x", SESSIONS, { git: runner, ...quiet })).rejects.toThrow(
+      "Invalid FLEET_PENDING_DATE"
+    );
+    await expect(
+      persistFleetSessions(DATE, [{ taskId: "", sessionId: "s" }], { git: runner, ...quiet })
+    ).rejects.toThrow("Malformed fleet session mapping");
+    expect(calls).toEqual([]);
   });
 });

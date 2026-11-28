@@ -663,11 +663,19 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "scripts/fleet/fleet-merge.ts": {
         "Runtime mode": ("blocking-only", "external", "issue-label cleanup"),
-        "Writable paths": ("sessions.json` local working-tree write-back on redispatch only", "non-governed fleet artifact", "not pushed to `fleet-state`"),
+        "Writable paths": ("sessions.json` redispatch write-back", "pushed to the `fleet-state` branch only", "never written to `main`", "persistFleetSessions"),
         "Read-only / prerequisite paths": ("local checkout first, then `origin/fleet-state`", "scripts/fleet/github/fleet-state.ts"),
-        "Lock requirements": ("None within the repository",),
+        "Lock requirements": ("None within the repository", "argv-safe"),
         "Artifact / schema owners": ("ADR-019", "ADR-033", ".github/workflows/fleet-merge.yml", "scripts/fleet/github/pr-file-sanity.ts", "@google/jules-sdk"),
-        "Hard-fail behavior": ("missing sessions.json", "merge conflict", "issue-label mutation failure", "0/0/0 PR diff", "fail closed"),
+        "Hard-fail behavior": ("missing sessions.json", "merge conflict", "issue-label mutation failure", "0/0/0 PR diff", "`fleet-state` push failure after 3 attempts", "fail closed"),
+    },
+    "scripts/fleet/resolve-task-prompt.ts": {
+        "Runtime mode": ("read-only only",),
+        "Writable paths": ("None", "writes are forbidden"),
+        "Read-only / prerequisite paths": ("FLEET_SESSION_ID", "scripts/fleet/github/fleet-state.ts", "issue_tasks.json` on the `main` checkout"),
+        "Lock requirements": ("None",),
+        "Artifact / schema owners": (".github/workflows/fleet-merge.yml", "ADR-019"),
+        "Hard-fail behavior": ("invalid `FLEET_SESSION_ID`", "exit 2", "PR body", "fail closed"),
     },
     "scripts/fleet/fleet-analyze.ts": {
         "Runtime mode": ("read-only only",),
