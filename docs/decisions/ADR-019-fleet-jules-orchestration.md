@@ -409,8 +409,19 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
     (`hash-object`/`mktree`/`commit-tree`, so `HEAD`, the index, and the
     working tree are untouched), and pushes with
     `git push origin -- <commit>:refs/heads/fleet-state`, retrying rejected
-    pushes up to 3 times from a fresh fetch. A missing `fleet-state` branch or
-    a push that fails every attempt throws and aborts the merge run (fail
+    pushes up to 3 times from a fresh fetch. **Write semantics are a
+    per-entry merge, not a file overwrite:** every attempt re-reads
+    `.fleet/<date>/sessions.json` from the freshly fetched tip and upserts
+    only the redispatched `taskId` entry, so entries written by a competing
+    writer (the dispatch workflow or another merge run) between attempts are
+    preserved; the full local mapping seeds the file only when the tip does
+    not contain it yet. The push is a plain fast-forward (no force), and the
+    commit uses the `github-actions[bot]` committer identity and is unsigned
+    (`--no-gpg-sign`). `persistRedispatchSessions` validates the date and the
+    mapping (and requires exactly one entry for the redispatched `taskId`)
+    before writing the local copy. A missing `fleet-state` branch, any fetch
+    failure, a malformed tip `sessions.json`, or a push that fails every
+    attempt throws without further retry and aborts the merge run (fail
     closed). It lives in the helper rather than a `fleet-merge.yml` step
     because `fleet-merge.yml` never runs `fleet-merge.ts`; the script runs
     only from an operator checkout (`bun run merge`).
@@ -421,6 +432,9 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
     `fleet-state` order) across the newest 30 planning dates and takes the
     prompt only from `issue_tasks.json` on the `main` checkout. An unmapped
     session prints nothing, so the existing PR-body fallback still applies.
+    The workflow passes only the first Jules session id found in the PR body
+    (`head -n1`), captures the resolver's exit code, and on any non-zero exit
+    emits a `::warning::` and falls back to the PR body.
 
 ### What did not change
 

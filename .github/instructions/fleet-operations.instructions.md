@@ -303,9 +303,10 @@ spawn normally, and the session→task mapping is written to
 `.fleet/<date>/sessions.json` and persisted to the unprotected `fleet-state`
 branch (never `main`; issue #375, ADR-019 Amendment 5) where
 `scripts/fleet/github/fleet-state.ts` reads it back for correlation. A
-`fleet-merge.ts` redispatch rewrites the mapping locally and pushes it to
-`fleet-state` through `persistFleetSessions` (argv-safe push, 3 attempts, fail
-closed), and `fleet-merge.yml` conflict recovery resolves prompts from it via
+`fleet-merge.ts` redispatch rewrites the mapping locally and merges only the
+redispatched task's entry into the `fleet-state` copy through
+`persistFleetSessions` (re-read tip each attempt, argv-safe fast-forward push,
+3 attempts, fail closed), and `fleet-merge.yml` conflict recovery resolves prompts from it via
 `scripts/fleet/resolve-task-prompt.ts` (issue #812). Issue #311 will
 add `issues: write` after Issue #310 lands (granting it earlier would
 compound the blast radius of any unfixed Layer 6 issue). When the

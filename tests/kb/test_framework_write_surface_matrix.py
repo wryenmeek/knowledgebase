@@ -632,7 +632,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
         "Hard-fail behavior": ("missing required env", "relay validation failure", "dispatch failure", "fail closed"),
     },
     "scripts/fleet/**": {
-        "Runtime mode": ("Mixed surface", "read-only only", "blocking-only", "external"),
+        "Runtime mode": ("Mixed surface", "read-only only", "blocking-only", "external", "resolve-task-prompt.ts"),
         "Writable paths": ("None within the repository", "non-governed fleet artifacts"),
         "Read-only / prerequisite paths": ("`.fleet/.pending_session` and `.fleet/<date>/sessions.json` on the `fleet-state` branch", "scripts/fleet/github/fleet-state.ts"),
         "Lock requirements": ("None within the repository", "FLEET_MUTATION_MAX_ATTEMPTS"),
@@ -663,11 +663,11 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "scripts/fleet/fleet-merge.ts": {
         "Runtime mode": ("blocking-only", "external", "issue-label cleanup"),
-        "Writable paths": ("sessions.json` redispatch write-back", "pushed to the `fleet-state` branch only", "never written to `main`", "persistFleetSessions"),
+        "Writable paths": ("sessions.json` redispatch write-back", "validated before any write", "only the redispatched `taskId` entry is merged", "re-reads the fetched tip", "never written to `main`", "persistFleetSessions"),
         "Read-only / prerequisite paths": ("local checkout first, then `origin/fleet-state`", "scripts/fleet/github/fleet-state.ts"),
         "Lock requirements": ("None within the repository", "argv-safe"),
         "Artifact / schema owners": ("ADR-019", "ADR-033", ".github/workflows/fleet-merge.yml", "scripts/fleet/github/pr-file-sanity.ts", "@google/jules-sdk"),
-        "Hard-fail behavior": ("missing sessions.json", "merge conflict", "issue-label mutation failure", "0/0/0 PR diff", "`fleet-state` push failure after 3 attempts", "fail closed"),
+        "Hard-fail behavior": ("missing sessions.json", "merge conflict", "issue-label mutation failure", "0/0/0 PR diff", "malformed mapping before write", "malformed `fleet-state` sessions.json", "`fleet-state` push failure after 3 attempts", "fail closed"),
     },
     "scripts/fleet/resolve-task-prompt.ts": {
         "Runtime mode": ("read-only only",),
@@ -675,7 +675,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
         "Read-only / prerequisite paths": ("FLEET_SESSION_ID", "scripts/fleet/github/fleet-state.ts", "issue_tasks.json` on the `main` checkout"),
         "Lock requirements": ("None",),
         "Artifact / schema owners": (".github/workflows/fleet-merge.yml", "ADR-019"),
-        "Hard-fail behavior": ("invalid `FLEET_SESSION_ID`", "exit 2", "PR body", "fail closed"),
+        "Hard-fail behavior": ("invalid `FLEET_SESSION_ID`", "exit 2", "PR body", "`::warning::`", "fail closed"),
     },
     "scripts/fleet/fleet-analyze.ts": {
         "Runtime mode": ("read-only only",),

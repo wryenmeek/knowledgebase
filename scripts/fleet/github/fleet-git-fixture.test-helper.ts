@@ -18,11 +18,13 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { createGitRunner, type GitRunner } from "./fleet-state.ts";
+import type { GitRunner } from "./fleet-state.ts";
 
 export const TEST_WORKDIR_ROOT = path.resolve(import.meta.dir, "..", ".test-workdirs");
 
 const GIT_TEST_CONFIG = [
+  "-c",
+  "core.hooksPath=/dev/null",
   "-c",
   "commit.gpgsign=false",
   "-c",
@@ -31,18 +33,38 @@ const GIT_TEST_CONFIG = [
   "user.email=fleet-test@example.invalid",
 ];
 
+/**
+ * process.env without inherited repository-redirecting GIT_* variables
+ * (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, ...), so fixtures stay hermetic
+ * when the suite runs from inside a git hook or another git process.
+ */
+function hermeticGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("GIT_")) env[key] = value;
+  }
+  return env;
+}
+
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", [...GIT_TEST_CONFIG, ...args], {
     cwd,
     encoding: "utf8",
+    env: hermeticGitEnv(),
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
-/** createGitRunner() with signing disabled and a fixed test identity. */
+/** createGitRunner() semantics with signing/hooks disabled, a fixed test identity, and a hermetic env. */
 export function testGitRunner(cwd: string): GitRunner {
-  const runner = createGitRunner(cwd);
-  return (args, input) => runner([...GIT_TEST_CONFIG, ...args], input);
+  return (args, input) =>
+    execFileSync("git", [...GIT_TEST_CONFIG, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: hermeticGitEnv(),
+      input: input ?? "",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
 }
 
 export interface FleetGitFixture {

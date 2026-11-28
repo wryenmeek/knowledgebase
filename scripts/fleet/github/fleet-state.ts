@@ -228,9 +228,16 @@ function upsertTreeBlob(
 
 export const FLEET_STATE_PERSIST_MAX_ATTEMPTS = 3;
 export const FLEET_STATE_PERSIST_RETRY_DELAY_MS = 5_000;
+export const FLEET_STATE_COMMITTER_NAME = "github-actions[bot]";
+export const FLEET_STATE_COMMITTER_EMAIL = "github-actions[bot]@users.noreply.github.com";
 
 export interface PersistFleetSessionsOptions {
   git: GitRunner;
+  /**
+   * Full mapping written only when `origin/fleet-state` has no
+   * `.fleet/<date>/sessions.json` yet; ignored once the file exists there.
+   */
+  seedIfMissing?: FleetSessionMapping[];
   /** Push attempts before failing closed. Defaults to 3 (same as the dispatch workflow). */
   maxAttempts?: number;
   /** Base back-off; attempt N waits N * retryDelayMs. Defaults to 5s. */
@@ -247,19 +254,48 @@ export interface PersistFleetSessionsResult {
 }
 
 /**
- * Commits `.fleet/<date>/sessions.json` onto the tip of `origin/fleet-state`
- * and pushes it with `git push origin -- <commit>:refs/heads/fleet-state`
- * (ADR-019 Amendment 5, issue #812). Mirrors the dispatch workflow's persist
- * step: the date and every entry are validated first, a rejected push is
- * retried from a fresh fetch up to `maxAttempts` times, and the only ref ever
- * written is `fleet-state` (never `main`). The commit is assembled with git
- * plumbing so the caller's HEAD, index, and working tree are left untouched.
- * Throws (fail closed) on an invalid date/mapping, a missing `fleet-state`
- * branch, or when every push attempt is rejected.
+ * Upserts `updates` (taskId -> sessionId) into `base`: matching taskIds get
+ * the new sessionId in place, unknown taskIds are appended, and every other
+ * entry is kept verbatim.
+ */
+export function mergeFleetSessions(
+  base: FleetSessionMapping[],
+  updates: FleetSessionMapping[]
+): FleetSessionMapping[] {
+  const merged = base.map((entry) => ({ ...entry }));
+  for (const update of updates) {
+    const existing = merged.find((entry) => entry.taskId === update.taskId);
+    if (existing) {
+      existing.sessionId = update.sessionId;
+    } else {
+      merged.push({ taskId: update.taskId, sessionId: update.sessionId });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Merges `updates` into `.fleet/<date>/sessions.json` on the tip of
+ * `origin/fleet-state` and pushes it with
+ * `git push origin -- <commit>:refs/heads/fleet-state` (ADR-019 Amendment 5,
+ * issue #812).
+ *
+ * Every attempt re-fetches `fleet-state`, re-reads the tip's sessions.json,
+ * and applies only the `updates` entries on top of it (mergeFleetSessions),
+ * so entries written by a competing writer between attempts are preserved
+ * rather than clobbered. The push is a plain fast-forward of the commit built
+ * on the fetched tip; if the tip moves before the push lands, the push is
+ * rejected and the next attempt merges onto the new tip. Push rejections are
+ * retried up to `maxAttempts` times; a failed fetch, a missing `fleet-state`
+ * branch, a malformed tip mapping, or an invalid date/update throws
+ * immediately (fail closed). The commit is assembled with git plumbing
+ * (unsigned, fixed bot committer) so the caller's HEAD, index, and working
+ * tree are untouched, and the only ref ever written is `fleet-state`
+ * (never `main`).
  */
 export async function persistFleetSessions(
   fleetDate: string,
-  sessions: FleetSessionMapping[],
+  updates: FleetSessionMapping[],
   options: PersistFleetSessionsOptions
 ): Promise<PersistFleetSessionsResult> {
   const relativePath = fleetSessionsRelativePath(fleetDate);
@@ -273,21 +309,49 @@ export async function persistFleetSessions(
   const warn = options.warn ?? console.warn;
   const { git } = options;
 
-  const content = JSON.stringify(sessions, null, 2);
-  parseFleetSessions(content, `redispatch mapping for ${relativePath}`);
-  const blob = git(["hash-object", "-w", "--stdin"], content).trim();
+  const validUpdates = parseFleetSessions(
+    JSON.stringify(updates),
+    `redispatch update for ${relativePath}`
+  );
+  const seed = options.seedIfMissing
+    ? parseFleetSessions(JSON.stringify(options.seedIfMissing), `redispatch seed for ${relativePath}`)
+    : [];
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    git(["fetch", "--quiet", "--no-tags", "origin", FLEET_STATE_FETCH_REFSPEC]);
+    try {
+      git(["fetch", "--quiet", "--no-tags", "origin", FLEET_STATE_FETCH_REFSPEC]);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      throw new Error(
+        `Cannot persist ${relativePath}: fetching origin/${FLEET_STATE_BRANCH} failed on attempt ${attempt} (${detail}).`
+      );
+    }
     const parent = git(["rev-parse", "--verify", `${FLEET_STATE_REMOTE_REF}^{commit}`]).trim();
     const parentTree = git(["rev-parse", "--verify", `${parent}^{tree}`]).trim();
+    const tipObject = `${parent}:${relativePath}`;
+    let tipExists = true;
+    try {
+      git(["cat-file", "-e", tipObject]);
+    } catch {
+      tipExists = false;
+    }
+    const base = tipExists
+      ? parseFleetSessions(git(["show", tipObject]), `origin/${FLEET_STATE_BRANCH}:${relativePath}`)
+      : seed;
+    const content = JSON.stringify(mergeFleetSessions(base, validUpdates), null, 2);
+    const blob = git(["hash-object", "-w", "--stdin"], content).trim();
     const tree = upsertTreeBlob(git, parentTree, relativePath.split("/"), blob);
     if (tree === parentTree) {
       log(`ℹ️  ${FLEET_STATE_BRANCH} already holds the current ${relativePath}.`);
       return { status: "unchanged", commit: parent, attempts: attempt };
     }
     const commit = git([
+      "-c",
+      `user.name=${FLEET_STATE_COMMITTER_NAME}`,
+      "-c",
+      `user.email=${FLEET_STATE_COMMITTER_EMAIL}`,
       "commit-tree",
+      "--no-gpg-sign",
       tree,
       "-p",
       parent,

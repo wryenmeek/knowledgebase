@@ -24,7 +24,8 @@
  * CLI: `FLEET_SESSION_ID=<id> bun scripts/fleet/resolve-task-prompt.ts`
  * prints the prompt on stdout, or nothing (exit 0) when the session is not
  * mapped, so the workflow can fall back to the PR body. Exit 2 means invalid
- * input. Read-only: never writes the repository or any ref.
+ * input. Read-only: never writes the working tree, main, or any remote branch
+ * (the only git mutation is the fetch into refs/remotes/origin/fleet-state).
  */
 
 import fs from "node:fs";

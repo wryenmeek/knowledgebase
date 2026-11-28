@@ -116,7 +116,7 @@ describe("persistRedispatchSessions (#812)", () => {
       const fleetDir = path.join(fx.repo, ".fleet", DATE);
       fs.mkdirSync(fleetDir, { recursive: true });
 
-      const result = await persistRedispatchSessions(DATE, fleetDir, SESSIONS, {
+      const result = await persistRedispatchSessions(DATE, fleetDir, SESSIONS, "task-one", {
         git: testGitRunner(fx.repo),
         ...quiet,
       });
@@ -135,7 +135,7 @@ describe("persistRedispatchSessions (#812)", () => {
       const base = testGitRunner(fx.repo);
 
       await expect(
-        persistRedispatchSessions(DATE, fleetDir, SESSIONS, {
+        persistRedispatchSessions(DATE, fleetDir, SESSIONS, "task-one", {
           git: (args, input) => {
             if (args.includes("push")) throw new Error("remote rejected");
             return base(args, input);
@@ -146,5 +146,65 @@ describe("persistRedispatchSessions (#812)", () => {
       expect(JSON.parse(fs.readFileSync(path.join(fleetDir, "sessions.json"), "utf8"))).toEqual(SESSIONS);
       expect(fx.originShow(`fleet-state:.fleet/${DATE}/sessions.json`)).toBeNull();
     });
+  });
+
+  test("validates the mapping before writing the local copy or touching git", async () => {
+    await withFleetGitFixture("redispatch-persist-invalid", {}, async (fx) => {
+      const fleetDir = path.join(fx.repo, ".fleet", DATE);
+      fs.mkdirSync(fleetDir, { recursive: true });
+      const calls: string[][] = [];
+      const git = (args: string[]) => {
+        calls.push(args);
+        return "";
+      };
+
+      await expect(
+        persistRedispatchSessions(DATE, fleetDir, [{ taskId: "task-one", sessionId: "" }], "task-one", {
+          git,
+          ...quiet,
+        })
+      ).rejects.toThrow("Malformed fleet session mapping");
+      await expect(
+        persistRedispatchSessions(DATE, fleetDir, SESSIONS, "task-missing", { git, ...quiet })
+      ).rejects.toThrow('exactly one entry for task "task-missing"');
+      await expect(
+        persistRedispatchSessions("../2026_06_20", fleetDir, SESSIONS, "task-one", { git, ...quiet })
+      ).rejects.toThrow("Invalid FLEET_PENDING_DATE");
+      expect(fs.existsSync(path.join(fleetDir, "sessions.json"))).toBe(false);
+      expect(calls).toEqual([]);
+    });
+  });
+
+  test("merges only the redispatched task onto fleet-state, keeping concurrent entries", async () => {
+    const REL = `.fleet/${DATE}/sessions.json`;
+    await withFleetGitFixture(
+      "redispatch-persist-merge",
+      {
+        fleetState: {
+          [REL]: JSON.stringify([
+            { taskId: "task-one", sessionId: "s-old" },
+            { taskId: "task-two", sessionId: "t-concurrent" },
+          ]),
+        },
+      },
+      async (fx) => {
+        const fleetDir = path.join(fx.repo, ".fleet", DATE);
+        fs.mkdirSync(fleetDir, { recursive: true });
+        const local = [
+          { taskId: "task-one", sessionId: "s-new" },
+          { taskId: "task-two", sessionId: "t-stale" },
+        ];
+
+        await persistRedispatchSessions(DATE, fleetDir, local, "task-one", {
+          git: testGitRunner(fx.repo),
+          ...quiet,
+        });
+
+        expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual([
+          { taskId: "task-one", sessionId: "s-new" },
+          { taskId: "task-two", sessionId: "t-concurrent" },
+        ]);
+      }
+    );
   });
 });

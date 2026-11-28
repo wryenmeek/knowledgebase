@@ -190,6 +190,9 @@ describe("persistFleetSessions (#812)", () => {
       expect(fx.originShow("main")).toBe(mainBefore);
       expect(fixtureGit(fx.repo, "rev-parse", "HEAD")).toBe(headBefore);
       expect(fixtureGit(fx.repo, "status", "--porcelain")).toBe("");
+      expect(fixtureGit(fx.dir, "--git-dir", fx.origin, "log", "-1", "--format=%cn <%ce>", "fleet-state").trim()).toBe(
+        "github-actions[bot] <github-actions[bot]@users.noreply.github.com>"
+      );
     });
   });
 
@@ -284,8 +287,113 @@ describe("persistFleetSessions (#812)", () => {
     await withFleetGitFixture("persist-no-branch", { fleetState: null }, async (fx) => {
       await expect(
         persistFleetSessions(DATE, SESSIONS, { git: testGitRunner(fx.repo), ...quiet })
-      ).rejects.toThrow();
+      ).rejects.toThrow(`Cannot persist ${REL}: fetching origin/fleet-state failed on attempt 1`);
+      expect(fx.originShow("fleet-state")).toBeNull();
       expect(fx.originShow(`main:${REL}`)).toBeNull();
+    });
+  });
+
+  test("merges only the updated taskId into the tip mapping, keeping other entries", async () => {
+    const tip = [
+      { taskId: "task-one", sessionId: "s-1" },
+      { taskId: "task-two", sessionId: "t-1" },
+    ];
+    await withFleetGitFixture(
+      "persist-merge",
+      { fleetState: { [REL]: JSON.stringify(tip) } },
+      async (fx) => {
+        await persistFleetSessions(DATE, SESSIONS, {
+          git: testGitRunner(fx.repo),
+          seedIfMissing: [{ taskId: "task-three", sessionId: "ignored" }],
+          ...quiet,
+        });
+
+        expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual([
+          { taskId: "task-one", sessionId: "s-2" },
+          { taskId: "task-two", sessionId: "t-1" },
+        ]);
+      }
+    );
+  });
+
+  test("seeds the full mapping when fleet-state has no sessions.json for the date", async () => {
+    await withFleetGitFixture("persist-seed", {}, async (fx) => {
+      await persistFleetSessions(DATE, SESSIONS, {
+        git: testGitRunner(fx.repo),
+        seedIfMissing: [
+          { taskId: "task-one", sessionId: "s-1" },
+          { taskId: "task-two", sessionId: "t-1" },
+        ],
+        ...quiet,
+      });
+
+      expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual([
+        { taskId: "task-one", sessionId: "s-2" },
+        { taskId: "task-two", sessionId: "t-1" },
+      ]);
+    });
+  });
+
+  test("does not clobber a competing writer's sessions.json for the same date between attempts", async () => {
+    await withFleetGitFixture(
+      "persist-competing",
+      { fleetState: { [REL]: '[{"taskId":"task-one","sessionId":"s-1"}]' } },
+      async (fx) => {
+        const base = testGitRunner(fx.repo);
+        let raced = false;
+        const runner: GitRunner = (args, input) => {
+          if (args.includes("push") && !raced) {
+            raced = true;
+            fx.advanceFleetState({
+              [REL]: JSON.stringify([
+                { taskId: "task-one", sessionId: "s-1" },
+                { taskId: "task-two", sessionId: "t-9" },
+              ]),
+            });
+          }
+          return base(args, input);
+        };
+
+        const result = await persistFleetSessions(DATE, SESSIONS, { git: runner, ...quiet });
+
+        expect(result).toMatchObject({ status: "pushed", attempts: 2 });
+        expect(JSON.parse(fx.originShow(`fleet-state:${REL}`) ?? "null")).toEqual([
+          { taskId: "task-one", sessionId: "s-2" },
+          { taskId: "task-two", sessionId: "t-9" },
+        ]);
+      }
+    );
+  });
+
+  test("fails closed without pushing again when the fetch fails mid-retry", async () => {
+    await withFleetGitFixture("persist-fetch-mid-retry", {}, async (fx) => {
+      const base = testGitRunner(fx.repo);
+      let fetches = 0;
+      let pushes = 0;
+      const runner: GitRunner = (args, input) => {
+        if (args.includes("fetch") && ++fetches === 2) throw new Error("network down");
+        if (args.includes("push")) {
+          pushes += 1;
+          throw new Error("remote rejected");
+        }
+        return base(args, input);
+      };
+      const before = fx.originShow("fleet-state");
+
+      await expect(persistFleetSessions(DATE, SESSIONS, { git: runner, ...quiet })).rejects.toThrow(
+        "fetching origin/fleet-state failed on attempt 2 (network down)"
+      );
+      expect(pushes).toBe(1);
+      expect(fx.originShow("fleet-state")).toBe(before);
+    });
+  });
+
+  test("fails closed on a malformed sessions.json at the fleet-state tip", async () => {
+    await withFleetGitFixture("persist-malformed-tip", { fleetState: { [REL]: "{not json" } }, async (fx) => {
+      await expect(
+        persistFleetSessions(DATE, SESSIONS, { git: testGitRunner(fx.repo), ...quiet })
+      ).rejects.toThrow("Malformed fleet session mapping at origin/fleet-state");
+      expect(fx.originShow(`fleet-state:${REL}`)).toBe("{not json");
     });
   });
 

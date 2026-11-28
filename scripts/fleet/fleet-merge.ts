@@ -41,6 +41,7 @@ import { findFleetRepoRoot, resolveFleetDir } from "./github/fleet-paths.js";
 import {
   createGitRunner,
   fleetSessionsRelativePath,
+  parseFleetSessions,
   persistFleetSessions,
   readFleetSessions,
   type FleetSessionMapping,
@@ -195,20 +196,33 @@ export function loadRedispatchSessions(
 
 /**
  * Writes the redispatch session mapping back to the local checkout, then
- * pushes it to the `fleet-state` branch (never `main`) so CI readers see the
- * new session (issue #812, ADR-019 Amendment 5). The local copy is written
- * first so a rerun after a failed push still reads the fresh mapping; a push
- * that fails every attempt throws and aborts the merge run (fail closed).
+ * merges the redispatched `taskId` entry into `fleet-state` (never `main`) so
+ * CI readers see the new session (issue #812, ADR-019 Amendment 5). The date
+ * and full mapping are validated before anything is written; the local copy
+ * is written next so a rerun after a failed push still reads the fresh
+ * mapping. Only the `taskId` entry is merged onto the fleet-state tip (the
+ * full mapping seeds the file only when fleet-state has none for the date),
+ * so concurrent writers' entries are never clobbered. A push that fails
+ * every attempt throws and aborts the merge run (fail closed).
  */
 export async function persistRedispatchSessions(
   date: string,
   fleetDir: string,
   sessions: FleetSessionMapping[],
+  taskId: string,
   options: PersistFleetSessionsOptions
 ): Promise<PersistFleetSessionsResult> {
-  const sessionsPath = path.join(fleetDir, "sessions.json");
-  await Bun.write(sessionsPath, JSON.stringify(sessions, null, 2));
-  return persistFleetSessions(date, sessions, options);
+  const relativePath = fleetSessionsRelativePath(date);
+  const content = JSON.stringify(sessions, null, 2);
+  const validated = parseFleetSessions(content, `redispatch mapping for ${relativePath}`);
+  const updates = validated.filter((entry) => entry.taskId === taskId);
+  if (updates.length !== 1) {
+    throw new Error(
+      `Redispatch mapping for ${relativePath} must contain exactly one entry for task ${JSON.stringify(taskId)} (found ${updates.length}).`
+    );
+  }
+  await Bun.write(path.join(fleetDir, "sessions.json"), content);
+  return persistFleetSessions(date, updates, { ...options, seedIfMissing: validated });
 }
 
 export async function main(): Promise<void> {
@@ -436,7 +450,7 @@ export async function main(): Promise<void> {
               };
             },
             persistSessions: async (nextSessions) => {
-              await persistRedispatchSessions(date, fleetDir, nextSessions, {
+              await persistRedispatchSessions(date, fleetDir, nextSessions, task.id, {
                 git: createGitRunner(root),
               });
             },

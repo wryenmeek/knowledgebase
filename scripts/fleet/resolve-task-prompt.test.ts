@@ -125,31 +125,105 @@ describe("resolveTaskPromptForSession (#812)", () => {
     }
   });
 
-  test(`scans at most ${MAX_FLEET_DATES_SCANNED} planning dates and fetches fleet-state once`, () => {
+  test(`ignores a mapping only present on the ${MAX_FLEET_DATES_SCANNED + 1}st-newest planning date`, () => {
     const root = path.resolve(import.meta.dir, ".test-workdirs", `resolve-cap-${process.pid}-${Date.now()}`);
     try {
-      for (let day = 1; day <= MAX_FLEET_DATES_SCANNED + 5; day += 1) {
+      const dates: string[] = [];
+      for (let day = 1; day <= MAX_FLEET_DATES_SCANNED + 1; day += 1) {
         const month = day > 28 ? "08" : "07";
         const dd = String(day > 28 ? day - 28 : day).padStart(2, "0");
-        const realDate = `2026_${month}_${dd}`;
-        fs.mkdirSync(path.join(root, ".fleet", realDate), { recursive: true });
-        fs.writeFileSync(path.join(root, ".fleet", realDate, "issue_tasks.json"), ISSUE_TASKS);
+        dates.push(`2026_${month}_${dd}`);
       }
-      const calls: string[][] = [];
+      for (const date of dates) {
+        fs.mkdirSync(path.join(root, ".fleet", date), { recursive: true });
+        fs.writeFileSync(path.join(root, ".fleet", date, "issue_tasks.json"), ISSUE_TASKS);
+      }
+      const mapping = (sessionId: string) => JSON.stringify([{ taskId: "task-one", sessionId }]);
+      // dates[0] is the oldest (31st newest); dates[1] is the 30th newest.
+      fs.writeFileSync(path.join(root, ".fleet", dates[0], "sessions.json"), mapping("sess-oldest"));
+      fs.writeFileSync(path.join(root, ".fleet", dates[1], "sessions.json"), mapping("sess-30th"));
+      let fetches = 0;
       const git: GitRunner = (args) => {
-        calls.push(args);
-        if (args[0] === "fetch") return "";
+        if (args[0] === "fetch") {
+          fetches += 1;
+          return "";
+        }
         throw new Error("missing");
       };
 
-      expect(resolveTaskPromptForSession("sess-1", { root, git, warn: quiet })).toBeNull();
-      expect(calls.filter((args) => args[0] === "fetch")).toHaveLength(1);
-      const shown = calls.filter((args) => args[0] === "cat-file");
-      expect(shown).toHaveLength(MAX_FLEET_DATES_SCANNED);
-      expect(shown[0].join(" ")).toContain("2026_08_07");
+      expect(resolveTaskPromptForSession("sess-oldest", { root, git, warn: quiet })).toBeNull();
+      expect(resolveTaskPromptForSession("sess-30th", { root, git, warn: quiet })?.fleetDate).toBe(dates[1]);
+      expect(fetches).toBe(2);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("returns null with a warning when origin/fleet-state is missing and no local mapping exists", async () => {
+    await withFleetGitFixture(
+      "resolve-no-fleet-state",
+      { main: { [`.fleet/${DATE}/issue_tasks.json`]: ISSUE_TASKS }, fleetState: null },
+      (fx) => {
+        const warnings: string[] = [];
+
+        const resolved = resolveTaskPromptForSession("sess-1", {
+          root: fx.repo,
+          git: testGitRunner(fx.repo),
+          warn: (m) => warnings.push(m),
+        });
+
+        expect(resolved).toBeNull();
+        expect(warnings).toEqual([expect.stringContaining("could not fetch origin/fleet-state")]);
+      }
+    );
+  });
+
+  test("skips a malformed sessions.json on fleet-state with a warning", async () => {
+    await withFleetGitFixture(
+      "resolve-malformed-fleet-state",
+      {
+        main: { [`.fleet/${DATE}/issue_tasks.json`]: ISSUE_TASKS },
+        fleetState: { [`.fleet/${DATE}/sessions.json`]: "{not json" },
+      },
+      (fx) => {
+        const warnings: string[] = [];
+
+        const resolved = resolveTaskPromptForSession("sess-1", {
+          root: fx.repo,
+          git: testGitRunner(fx.repo),
+          warn: (m) => warnings.push(m),
+        });
+
+        expect(resolved).toBeNull();
+        expect(warnings).toEqual([
+          expect.stringContaining(`skipping fleet date ${DATE}: Malformed fleet session mapping at origin/fleet-state`),
+        ]);
+      }
+    );
+  });
+
+  test("skips a malformed issue_tasks.json with a warning", async () => {
+    await withFleetGitFixture(
+      "resolve-malformed-tasks",
+      {
+        main: { [`.fleet/${DATE}/issue_tasks.json`]: "{not json" },
+        fleetState: {
+          [`.fleet/${DATE}/sessions.json`]: JSON.stringify([{ taskId: "task-one", sessionId: "sess-1" }]),
+        },
+      },
+      (fx) => {
+        const warnings: string[] = [];
+
+        const resolved = resolveTaskPromptForSession("sess-1", {
+          root: fx.repo,
+          git: testGitRunner(fx.repo),
+          warn: (m) => warnings.push(m),
+        });
+
+        expect(resolved).toBeNull();
+        expect(warnings).toEqual([expect.stringContaining(`skipping fleet date ${DATE}`)]);
+      }
+    );
   });
 
   test("rejects a session ID that is not a plain Jules identifier", () => {

@@ -229,14 +229,19 @@ jobs:
             # Recover original task prompt from fleet data; fall back to PR body.
             SESSION_ID=$(gh pr view "$PR_NUM" --json body -q '.body' \
               | grep -oE 'https://jules\.google\.com/task/[A-Za-z0-9_-]+' \
-              | sed 's|.*/||' || true)
+              | sed 's|.*/||' | head -n1 || true)
             # Issue #812: resolve sessionId -> taskId through the shared reader
             # (scripts/fleet/github/fleet-state.ts: local copy, then
             # origin/fleet-state); the prompt itself comes only from
             # issue_tasks.json on the protected main checkout.
             TASK_PROMPT=""
             if [ -n "$SESSION_ID" ]; then
-              TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts || true)
+              RESOLVE_RC=0
+              TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts) || RESOLVE_RC=$?
+              if [ "$RESOLVE_RC" -ne 0 ]; then
+                echo "::warning::resolve-task-prompt.ts exited ${RESOLVE_RC} for PR #${PR_NUM}; falling back to the PR body."
+                TASK_PROMPT=""
+              fi
             fi
             [ -z "$TASK_PROMPT" ] && TASK_PROMPT=$(gh pr view "$PR_NUM" --json body -q '.body')
 
@@ -415,14 +420,19 @@ jobs:
 
               SESSION_ID=$(gh pr view "$PR_NUM" --json body -q '.body' \
                 | grep -oE 'https://jules\.google\.com/task/[A-Za-z0-9_-]+' \
-                | sed 's|.*/||' || true)
+                | sed 's|.*/||' | head -n1 || true)
               # Issue #812: resolve sessionId -> taskId through the shared reader
               # (scripts/fleet/github/fleet-state.ts: local copy, then
               # origin/fleet-state); the prompt itself comes only from
               # issue_tasks.json on the protected main checkout.
               TASK_PROMPT=""
               if [ -n "$SESSION_ID" ]; then
-                TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts || true)
+                RESOLVE_RC=0
+                TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts) || RESOLVE_RC=$?
+                if [ "$RESOLVE_RC" -ne 0 ]; then
+                  echo "::warning::resolve-task-prompt.ts exited ${RESOLVE_RC} for PR #${PR_NUM}; falling back to the PR body."
+                  TASK_PROMPT=""
+                fi
               fi
               [ -z "$TASK_PROMPT" ] && TASK_PROMPT=$(gh pr view "$PR_NUM" --json body -q '.body')
 
