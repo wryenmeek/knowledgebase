@@ -384,8 +384,19 @@ jobs:
             echo "ℹ️  ${SESSIONS_REL} was not written by fleet-dispatch.ts; nothing to persist."
             exit 0
           fi
-          if ! jq -e 'type == "array"' "$SESSIONS_REL" >/dev/null; then
-            echo "⚠️  ${SESSIONS_REL} is not a JSON array. Refusing to persist a malformed mapping."
+          # Same per-entry contract as parseFleetSessions() in
+          # scripts/fleet/github/fleet-state.ts, so readers never see a mapping
+          # they would reject.
+          if ! jq -e 'type == "array" and all(.[]; type == "object"
+                and (.taskId | type) == "string" and (.taskId | length) > 0
+                and (.sessionId | type) == "string" and (.sessionId | length) > 0)' \
+                "$SESSIONS_REL" >/dev/null 2>&1; then
+            echo "⚠️  ${SESSIONS_REL} is not a JSON array of {taskId, sessionId} non-empty strings. Refusing to persist a malformed mapping."
+            exit 1
+          fi
+          RETRY_DELAY="${FLEET_PERSIST_RETRY_DELAY_SECONDS:-5}"
+          if [[ ! "$RETRY_DELAY" =~ ^[0-9]{1,2}$ ]]; then
+            echo "⚠️  FLEET_PERSIST_RETRY_DELAY_SECONDS must be 0-99."
             exit 1
           fi
           STAGED="${RUNNER_TEMP:?RUNNER_TEMP must be set}/fleet-sessions.json"
@@ -412,7 +423,9 @@ jobs:
             git checkout -f -B fleet-state refs/remotes/origin/fleet-state
             mkdir -p -- ".fleet/${FLEET_PENDING_DATE}"
             cp -- "$STAGED" "$SESSIONS_REL"
-            # .fleet/** is gitignored on main; -f stages the control-plane file.
+            # -f guards against .fleet ignore rules on fleet-state's snapshot of
+            # .gitignore (main re-allows .fleet/*/sessions.json, but fleet-state
+            # may carry an older tree).
             git add -f -- "$SESSIONS_REL"
             if git diff --cached --quiet; then
               echo "ℹ️  fleet-state already holds the current ${SESSIONS_REL}."
@@ -426,7 +439,7 @@ jobs:
               break
             fi
             echo "⚠️  Push to fleet-state rejected (attempt ${attempt}/3); retrying from a fresh fetch."
-            sleep $((attempt * 5))
+            sleep $((attempt * RETRY_DELAY))
           done
           git checkout -f main
           if [ "$PERSISTED" != "true" ]; then

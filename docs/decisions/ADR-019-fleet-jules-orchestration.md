@@ -374,17 +374,30 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
   `Persist session mapping to fleet-state` step after `Dispatch task sessions`
   (runs with `if: always()` so partial dispatches are still recorded). It
   validates `FLEET_PENDING_DATE` as `YYYY_MM_DD`, requires the file to be a
-  JSON array, then commits it to the unprotected `fleet-state` branch with
+  JSON array whose entries all carry non-empty string `taskId` and
+  `sessionId` (the same contract the reader enforces), then commits it to the
+  unprotected `fleet-state` branch with
   `git push origin -- HEAD:refs/heads/fleet-state` (fetch + rebuild on the
-  fresh tip, 3 attempts). It uses the `FLEET_APP_*` installation token per
-  ADR-036 and shares the existing `fleet-dispatch-label-driven` concurrency
-  group. The mapping is **never** written to `main`.
+  fresh tip, 3 attempts). It prefers the `FLEET_APP_*` installation token
+  (ADR-036) and falls back to the checkout-persisted `GITHUB_TOKEN`; it shares
+  the existing `fleet-dispatch-label-driven` concurrency group. The mapping is
+  **never** written to `main`.
 - A single reader helper, `scripts/fleet/github/fleet-state.ts`
-  (`readFleetSessions`), fetches `refs/heads/fleet-state` with an explicit
-  refspec, reads `.fleet/<date>/sessions.json` via `git show`, and falls back
-  to the local checkout. It validates the date before building any path or
-  ref and throws on malformed mappings. `archive-stale-sessions.ts` and
-  `fleet-merge.ts` both read through it.
+  (`readFleetSessions`), reads the local `.fleet/<date>/sessions.json` first
+  when it exists (it is fresher: `fleet-merge.ts` redispatch rewrites only
+  the local copy, and CI checkouts of `main` never carry live-date mappings),
+  otherwise fetches `refs/heads/fleet-state` with an explicit refspec (logging
+  a warning if the fetch fails) and reads the file via `git show`. It
+  validates the date before building any path or ref and throws on malformed
+  mappings. `archive-stale-sessions.ts` and `fleet-merge.ts` both read through
+  it; the archive index logs and skips a malformed date instead of aborting
+  the whole run, leaving those sessions unjoined (skipped by `--apply`).
+- **Trust model:** `fleet-state` is unprotected, exactly like
+  `.fleet/.pending_session`. Anyone with push access can rewrite the mapping,
+  so readers treat it as untrusted input: dates are re-validated, entries are
+  schema-checked, and a tampered mapping can at most mis-join a session to an
+  issue listed in `issue_tasks.json` on protected `main`, never introduce an
+  arbitrary issue number.
 
 ### What did not change
 

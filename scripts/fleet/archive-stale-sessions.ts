@@ -114,8 +114,10 @@ export interface ArchiveApplyHooks {
 }
 
 export interface SessionIssueIndexOptions {
-  /** Consult `origin/fleet-state` (issue #375) before local sessions.json files. */
+  /** Consult `origin/fleet-state` (issue #375) when no local sessions.json exists. */
   git?: GitRunner;
+  /** Warning sink for skipped (malformed) dates and fetch failures. Defaults to console.warn. */
+  warn?: (message: string) => void;
 }
 
 export function buildSessionIssueIndexFromFleet(
@@ -131,8 +133,9 @@ export function buildSessionIssueIndexFromFleet(
     .readdirSync(fleetRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && isFleetDate(entry.name));
 
+  const warn = options.warn ?? console.warn;
   if (options.git) {
-    fetchFleetState(options.git);
+    fetchFleetState(options.git, warn);
   }
 
   for (const dateDir of dateDirs) {
@@ -140,11 +143,21 @@ export function buildSessionIssueIndexFromFleet(
     if (!fs.existsSync(tasksPath)) {
       continue;
     }
-    const mapping = readFleetSessions(dateDir.name, {
-      git: options.git,
-      fetch: false,
-      localFleetRoot: fleetRoot,
-    });
+    let mapping: ReturnType<typeof readFleetSessions>;
+    try {
+      mapping = readFleetSessions(dateDir.name, {
+        git: options.git,
+        fetch: false,
+        localFleetRoot: fleetRoot,
+      });
+    } catch (error) {
+      // One malformed date must not abort the whole archive run; sessions from
+      // it stay unjoined and are skipped (fail closed) by the --apply path.
+      warn(
+        `Warning: skipping fleet date ${dateDir.name}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      continue;
+    }
     if (mapping === null) {
       continue;
     }
@@ -172,6 +185,14 @@ export function buildSessionIssueIndexFromFleet(
   }
 
   return index;
+}
+
+export function issueResolverFromIndex(index: Map<string, number[]>): SessionIssueResolver {
+  return {
+    resolveIssuesForSession(sessionId) {
+      return index.get(sessionId) ?? null;
+    },
+  };
 }
 
 function formatAgeDuration(ageMs: number): string {
@@ -402,11 +423,7 @@ async function main(): Promise<void> {
     : null;
 
   const result = await archiveStaleSessions(jules, args, {
-    issueResolver: {
-      resolveIssuesForSession(sessionId) {
-        return issueIndex.get(sessionId) ?? null;
-      },
-    },
+    issueResolver: issueResolverFromIndex(issueIndex),
     restoreIssueLabels: async (issueNumber) => {
       if (!octokit) {
         throw new Error("GITHUB_TOKEN is required for issue label restoration.");

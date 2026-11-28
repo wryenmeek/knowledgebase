@@ -42,6 +42,8 @@ import {
   createGitRunner,
   fleetSessionsRelativePath,
   readFleetSessions,
+  type FleetSessionMapping,
+  type ReadFleetSessionsOptions,
 } from "./github/fleet-state.js";
 import {
   handleFleetFatalError,
@@ -166,6 +168,28 @@ export async function runFleetMergePreMergeGate(
   });
 }
 
+/**
+ * Loads the redispatch session mapping (local write-back first, then
+ * origin/fleet-state; issue #375). Fails closed when neither has it.
+ */
+export function loadRedispatchSessions(
+  date: string,
+  options: ReadFleetSessionsOptions
+): FleetSessionMapping[] {
+  const sessionMapping = readFleetSessions(date, options);
+  if (sessionMapping === null) {
+    throw new PreflightFailureError({
+      contract: MUTATION_EXECUTION_CONTRACT,
+      operation: "fleet-merge:redispatch",
+      classification: "preflight",
+      failures: [
+        `Session mapping ${fleetSessionsRelativePath(date)} not found in the local checkout or on origin/fleet-state.`,
+      ],
+    });
+  }
+  return sessionMapping.sessions;
+}
+
 export async function main(): Promise<void> {
   assertFleetEnvironment({
     requireJulesApiKey: true,
@@ -246,21 +270,10 @@ export async function main(): Promise<void> {
 
   // Load the session mapping written by fleet-dispatch.ts and persisted to
   // the fleet-state branch by fleet-dispatch-after-merge.yml (issue #375).
-  const sessionMapping = readFleetSessions(date, {
+  const sessions = loadRedispatchSessions(date, {
     git: createGitRunner(root),
     localFleetRoot: path.dirname(fleetDir),
   });
-  if (sessionMapping === null) {
-    throw new PreflightFailureError({
-      contract: MUTATION_EXECUTION_CONTRACT,
-      operation: "fleet-merge:redispatch",
-      classification: "preflight",
-      failures: [
-        `Session mapping ${fleetSessionsRelativePath(date)} not found on origin/fleet-state or in the local checkout.`,
-      ],
-    });
-  }
-  const sessions = sessionMapping.sessions;
 
   // Find open PRs created by fleet sessions
   async function findFleetPRs() {

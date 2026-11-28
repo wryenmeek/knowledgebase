@@ -459,6 +459,7 @@ def _run_persist(tmp_path: Path, repo: Path, date: str = "2026_06_20"):
             "FLEET_PENDING_DATE": date,
             "FLEET_APP_TOKEN": "",
             "RUNNER_TEMP": str(tmp_path / "runner"),
+            "FLEET_PERSIST_RETRY_DELAY_SECONDS": "0",
         },
     )
 
@@ -568,14 +569,25 @@ def test_persist_sessions_rejects_invalid_date(tmp_path: Path, bad_date: str) ->
     assert _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}").returncode != 0
 
 
-def test_persist_sessions_rejects_malformed_mapping(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"not": "an array"}',
+        '[{"taskId":1}]',
+        '[{"taskId":"t","sessionId":""}]',
+        '[null]',
+        "{not json",
+    ],
+)
+def test_persist_sessions_rejects_malformed_mapping(tmp_path: Path, content: str) -> None:
+    """Mirrors parseFleetSessions() per-entry validation (review P2-a)."""
     repo = _persist_fixture(tmp_path)
-    _write_sessions(repo, content='{"not": "an array"}')
+    _write_sessions(repo, content=content)
 
     result = _run_persist(tmp_path, repo)
 
     assert result.returncode == 1
-    assert "not a JSON array" in result.stdout
+    assert "not a JSON array of {taskId, sessionId}" in result.stdout
     assert _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}").returncode != 0
 
 
@@ -584,3 +596,45 @@ def test_persist_step_routes_inputs_through_env_and_pushes_with_terminator() -> 
     assert "${{" not in script
     assert 'push origin -- HEAD:refs/heads/fleet-state' in script
     assert "refs/heads/main" not in script
+
+
+def test_persist_sessions_retries_after_rejected_first_push(tmp_path: Path) -> None:
+    repo = _persist_fixture(tmp_path)
+    marker = tmp_path / "rejected-once"
+    hook = repo / ".git" / "hooks" / "pre-push"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'if [ ! -f "{marker}" ]; then touch "{marker}"; echo "simulated reject" >&2; exit 1; fi\n'
+        "exit 0\n"
+    )
+    hook.chmod(0o755)
+    _write_sessions(repo)
+
+    result = _run_persist(tmp_path, repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert marker.exists()
+    assert "rejected (attempt 1/3)" in result.stdout
+    assert "persisted to fleet-state" in result.stdout
+    assert _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}").stdout == SESSIONS_CONTENT
+
+
+def test_persist_step_rejects_non_numeric_retry_delay(tmp_path: Path) -> None:
+    repo = _persist_fixture(tmp_path)
+    _write_sessions(repo)
+    script = extract_step_script(WORKFLOW_PATH, PERSIST_STEP)
+
+    result = run_step(
+        script,
+        cwd=repo,
+        env={
+            "FLEET_PENDING_DATE": "2026_06_20",
+            "FLEET_APP_TOKEN": "",
+            "RUNNER_TEMP": str(tmp_path / "runner"),
+            "FLEET_PERSIST_RETRY_DELAY_SECONDS": "5; rm -rf /",
+        },
+    )
+
+    assert result.returncode == 1
+    assert "must be 0-99" in result.stdout
+

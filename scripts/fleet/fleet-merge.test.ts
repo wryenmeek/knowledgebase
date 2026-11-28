@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   clearIssueProgressLabelsAfterMerge,
+  loadRedispatchSessions,
   restoreIssueForRedispatch,
 } from "./fleet-merge.ts";
+import { PreflightFailureError } from "./github/mutation-diagnostics.ts";
 
 const originalFetch = globalThis.fetch;
 
@@ -66,5 +68,36 @@ describe("fleet-merge issue label lifecycle", () => {
     expect(calls).toContain(
       "https://api.github.test/repos/wryenmeek/knowledgebase/issues/351/labels/awaiting-feedback"
     );
+  });
+});
+
+describe("loadRedispatchSessions (#375)", () => {
+  const missingGit = (args: string[]): string => {
+    if (args[0] === "fetch") return "";
+    throw new Error("missing");
+  };
+
+  test("fails closed with a preflight error when the reader returns null", () => {
+    let caught: unknown;
+    try {
+      loadRedispatchSessions("2026_06_20", { git: missingGit });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PreflightFailureError);
+    const envelope = (caught as PreflightFailureError).envelope;
+    expect(envelope.operation).toBe("fleet-merge:redispatch");
+    expect(envelope.classification).toBe("preflight");
+    expect(envelope.failures).toEqual([
+      "Session mapping .fleet/2026_06_20/sessions.json not found in the local checkout or on origin/fleet-state.",
+    ]);
+  });
+
+  test("returns the fleet-state mapping when present", () => {
+    const git = (args: string[]): string => {
+      if (args[0] === "fetch" || args[0] === "cat-file") return "";
+      return JSON.stringify([{ taskId: "t", sessionId: "s" }]);
+    };
+    expect(loadRedispatchSessions("2026_06_20", { git })).toEqual([{ taskId: "t", sessionId: "s" }]);
   });
 });

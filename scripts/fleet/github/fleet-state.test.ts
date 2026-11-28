@@ -64,24 +64,51 @@ describe("readFleetSessions", () => {
     expect(readFleetSessions(DATE, { git })).toBeNull();
   });
 
-  test("returns null when fleet-state cannot be fetched and no local copy exists", () => {
+  test("warns and returns null when fleet-state cannot be fetched and no local copy exists", () => {
     const { git } = fakeGit({}, { fetchFails: true });
-    expect(readFleetSessions(DATE, { git })).toBeNull();
+    const warnings: string[] = [];
+    expect(readFleetSessions(DATE, { git, warn: (m) => warnings.push(m) })).toBeNull();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("could not fetch origin/fleet-state (fetch failed)");
   });
 
-  test("falls back to the local checkout when fleet-state lacks the mapping", () => {
+  test("falls back to fleet-state when no local copy exists", () => {
+    withTempDir("fleet-state-nolocal", (fleetRoot) => {
+      const { git, calls } = fakeGit({ [OBJECT]: JSON.stringify([{ taskId: "t", sessionId: "remote" }]) });
+
+      const result = readFleetSessions(DATE, { git, localFleetRoot: fleetRoot });
+
+      expect(result?.sessions).toEqual([{ taskId: "t", sessionId: "remote" }]);
+      expect(calls[0][0]).toBe("fetch");
+    });
+  });
+
+  test("prefers the local copy over fleet-state without touching git (redispatch write-back)", () => {
     withTempDir("fleet-state-local", (fleetRoot) => {
       fs.mkdirSync(path.join(fleetRoot, DATE));
       fs.writeFileSync(
         path.join(fleetRoot, DATE, "sessions.json"),
-        JSON.stringify([{ taskId: "t", sessionId: "s" }])
+        JSON.stringify([{ taskId: "t", sessionId: "redispatched" }])
       );
-      const { git } = fakeGit({});
+      const { git, calls } = fakeGit({ [OBJECT]: JSON.stringify([{ taskId: "t", sessionId: "stale" }]) });
 
       const result = readFleetSessions(DATE, { git, localFleetRoot: fleetRoot });
 
-      expect(result?.sessions).toEqual([{ taskId: "t", sessionId: "s" }]);
+      expect(result?.sessions).toEqual([{ taskId: "t", sessionId: "redispatched" }]);
       expect(result?.source).toBe(path.join(fleetRoot, DATE, "sessions.json"));
+      expect(calls).toEqual([]);
+    });
+  });
+
+  test("throws on a malformed local copy instead of silently using fleet-state", () => {
+    withTempDir("fleet-state-badlocal", (fleetRoot) => {
+      fs.mkdirSync(path.join(fleetRoot, DATE));
+      fs.writeFileSync(path.join(fleetRoot, DATE, "sessions.json"), JSON.stringify([{ taskId: 1 }]));
+      const { git } = fakeGit({ [OBJECT]: JSON.stringify([{ taskId: "t", sessionId: "s" }]) });
+
+      expect(() => readFleetSessions(DATE, { git, localFleetRoot: fleetRoot })).toThrow(
+        /Malformed fleet session mapping at .*sessions\.json: entry 0/
+      );
     });
   });
 
@@ -90,6 +117,7 @@ describe("readFleetSessions", () => {
     ["non-array payload", JSON.stringify({ taskId: "t", sessionId: "s" })],
     ["entry without sessionId", JSON.stringify([{ taskId: "t" }])],
     ["non-string taskId", JSON.stringify([{ taskId: 7, sessionId: "s" }])],
+    ["numeric taskId without sessionId", JSON.stringify([{ taskId: 1 }])],
   ])("throws on malformed mapping (%s)", (_label, raw) => {
     const { git } = fakeGit({ [OBJECT]: raw });
     expect(() => readFleetSessions(DATE, { git })).toThrow(/Malformed fleet session mapping/);

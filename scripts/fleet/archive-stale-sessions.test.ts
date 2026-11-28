@@ -19,6 +19,7 @@ import type { JulesClient, SessionResource } from "@google/jules-sdk";
 import {
   archiveStaleSessions,
   buildSessionIssueIndexFromFleet,
+  issueResolverFromIndex,
   parseCliArgs,
   CURRENT_REPO_SOURCE,
   type ArchiveCliArgs,
@@ -665,6 +666,86 @@ describe("buildSessionIssueIndexFromFleet", () => {
       expect(index.get("session-remote")).toEqual([375]);
       expect(calls.filter((args) => args[0] === "fetch")).toHaveLength(1);
       expect(calls.some((args) => args.join(" ").includes("not-a-date"))).toBe(false);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("skips and logs a malformed date while still indexing a valid one (#375)", () => {
+    const tempRoot = fs.mkdtempSync(path.join(process.cwd(), "tmp-fleet-malformed-"));
+    try {
+      for (const [date, sessions] of [
+        ["2026_06_21", [{ taskId: 1 }]],
+        ["2026_06_22", [{ taskId: "task-one", sessionId: "session-ok" }]],
+      ] as const) {
+        fs.mkdirSync(path.join(tempRoot, date), { recursive: true });
+        fs.writeFileSync(path.join(tempRoot, date, "sessions.json"), JSON.stringify(sessions));
+        fs.writeFileSync(
+          path.join(tempRoot, date, "issue_tasks.json"),
+          JSON.stringify({ tasks: [{ id: "task-one", issues: [375] }] })
+        );
+      }
+      const warnings: string[] = [];
+
+      const index = buildSessionIssueIndexFromFleet(tempRoot, { warn: (m) => warnings.push(m) });
+
+      expect(index.get("session-ok")).toEqual([375]);
+      expect(index.size).toBe(1);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("skipping fleet date 2026_06_21");
+      expect(warnings[0]).toContain("Malformed fleet session mapping");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("end-to-end: --apply restores labels for the issue joined via fleet-state (#375 AC4)", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(process.cwd(), "tmp-fleet-e2e-"));
+    try {
+      // CI checkout of main: issue_tasks.json is local, sessions.json only on fleet-state.
+      fs.mkdirSync(path.join(tempRoot, "2026_06_22"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tempRoot, "2026_06_22", "issue_tasks.json"),
+        JSON.stringify({ tasks: [{ id: "task-one", issues: [375] }] })
+      );
+      const git = (args: string[]): string => {
+        if (args[0] === "fetch") return "";
+        if (args[args.length - 1] !== "refs/remotes/origin/fleet-state:.fleet/2026_06_22/sessions.json") {
+          throw new Error("missing");
+        }
+        return args[0] === "show"
+          ? JSON.stringify([{ taskId: "task-one", sessionId: "session-A" }])
+          : "";
+      };
+      const archiveMock = mock(async (_id: string) => {});
+      const client = makeMockClient(
+        [
+          makeSession({
+            id: "session-A",
+            state: "inProgress",
+            createTime: daysAgo(10),
+            sourceContext: { source: CURRENT_REPO_SOURCE },
+          }),
+        ],
+        archiveMock
+      );
+      const restoreCalls: number[] = [];
+
+      const result = await archiveStaleSessions(
+        client,
+        { ...DEFAULT_ARGS, sourceFilter: CURRENT_REPO_SOURCE, apply: true },
+        {
+          issueResolver: issueResolverFromIndex(buildSessionIssueIndexFromFleet(tempRoot, { git })),
+          restoreIssueLabels: async (n) => {
+            restoreCalls.push(n);
+          },
+        }
+      );
+
+      expect(restoreCalls).toEqual([375]);
+      expect(archiveMock).toHaveBeenCalledTimes(1);
+      expect(result.archived).toHaveLength(1);
+      expect(result.skipped).toEqual([]);
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }

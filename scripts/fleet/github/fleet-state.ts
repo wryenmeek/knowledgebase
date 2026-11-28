@@ -59,14 +59,20 @@ export function fleetSessionsRelativePath(fleetDate: string): string {
 
 /**
  * Fetches `fleet-state` into `refs/remotes/origin/fleet-state`. Returns false
- * when the branch (or the remote) is unavailable; callers treat that the same
- * as a missing mapping and keep their fail-closed behaviour.
+ * (after logging a warning) when the branch or remote is unavailable; callers
+ * treat that the same as a missing mapping and keep their fail-closed
+ * behaviour.
  */
-export function fetchFleetState(git: GitRunner): boolean {
+export function fetchFleetState(
+  git: GitRunner,
+  warn: (message: string) => void = console.warn
+): boolean {
   try {
     git(["fetch", "--quiet", "--no-tags", "origin", FLEET_STATE_FETCH_REFSPEC]);
     return true;
-  } catch {
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    warn(`Warning: could not fetch origin/${FLEET_STATE_BRANCH} (${detail}); falling back to any already-fetched ref.`);
     return false;
   }
 }
@@ -110,36 +116,31 @@ function readFromFleetState(git: GitRunner, relativePath: string): string | null
 }
 
 export interface ReadFleetSessionsOptions {
-  /** When set, `fleet-state` is consulted first (canonical store). */
+  /** When set, `fleet-state` is consulted when no local copy exists. */
   git?: GitRunner;
-  /** Fetch `fleet-state` before reading. Defaults to true. */
+  /** Fetch `fleet-state` before reading it. Defaults to true. */
   fetch?: boolean;
-  /** Local `.fleet` root used as a fallback (historical files on main, same-run writes). */
+  /**
+   * Local `.fleet` root, consulted first: it holds same-run writes and the
+   * fleet-merge.ts redispatch write-back, which only updates the local file.
+   */
   localFleetRoot?: string;
+  /** Warning sink for fetch failures. Defaults to console.warn. */
+  warn?: (message: string) => void;
 }
 
 /**
- * Reads `.fleet/<date>/sessions.json`, preferring
- * `origin/fleet-state:.fleet/<date>/sessions.json` and falling back to the
- * local working tree. Returns null when the mapping exists in neither place;
- * throws on an invalid date or a malformed mapping.
+ * Reads `.fleet/<date>/sessions.json`, preferring the local working tree
+ * (fresher when fleet-merge.ts redispatch rewrote it) and falling back to
+ * `origin/fleet-state:.fleet/<date>/sessions.json` (CI checkouts of main never
+ * carry live-date mappings). Returns null when the mapping exists in neither
+ * place; throws on an invalid date or a malformed mapping.
  */
 export function readFleetSessions(
   fleetDate: string,
   options: ReadFleetSessionsOptions
 ): FleetSessionsReadResult | null {
   const relativePath = fleetSessionsRelativePath(fleetDate);
-
-  if (options.git) {
-    if (options.fetch !== false) {
-      fetchFleetState(options.git);
-    }
-    const raw = readFromFleetState(options.git, relativePath);
-    if (raw !== null) {
-      const source = `origin/${FLEET_STATE_BRANCH}:${relativePath}`;
-      return { sessions: parseFleetSessions(raw, source), source };
-    }
-  }
 
   if (options.localFleetRoot) {
     const localPath = path.join(options.localFleetRoot, fleetDate, "sessions.json");
@@ -148,6 +149,17 @@ export function readFleetSessions(
         sessions: parseFleetSessions(fs.readFileSync(localPath, "utf8"), localPath),
         source: localPath,
       };
+    }
+  }
+
+  if (options.git) {
+    if (options.fetch !== false) {
+      fetchFleetState(options.git, options.warn);
+    }
+    const raw = readFromFleetState(options.git, relativePath);
+    if (raw !== null) {
+      const source = `origin/${FLEET_STATE_BRANCH}:${relativePath}`;
+      return { sessions: parseFleetSessions(raw, source), source };
     }
   }
 
