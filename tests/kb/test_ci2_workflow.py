@@ -645,7 +645,7 @@ def test_bun_is_installed_before_pytest_for_fleet_workflow_e2e_tests() -> None:
     diagnostics = names.index("Run analyst diagnostics (lint + unit tests)")
 
     assert setup["uses"] == "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6"
-    assert setup["with"]["bun-version"] == "1.3.1"
+    assert setup["with"] == {"bun-version-file": "scripts/fleet/package.json"}
     assert install["working-directory"] == "scripts/fleet"
     assert install["run"].strip() == "bun install --frozen-lockfile"
     assert names.index(setup["name"]) < names.index(install["name"]) < diagnostics
