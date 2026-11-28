@@ -41,6 +41,10 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      stop_reason: ${{ steps.scan.outputs.stop_reason }}
+      truncated: ${{ steps.scan.outputs.truncated }}
+      sessions_scanned: ${{ steps.scan.outputs.sessions_scanned }}
     steps:
       - name: Checkout code
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -63,6 +67,52 @@ jobs:
           set -euo pipefail
           bun run jules-account-probe.ts | tee ${{ runner.temp }}/probe-output.json
 
+      # Exposes bounded-scan metadata (#799) to the notify job and the step
+      # summary. Values are reduced to fixed enums/integers before use.
+      - name: Summarize session scan
+        id: scan
+        env:
+          PROBE_OUTPUT: ${{ runner.temp }}/probe-output.json
+        run: |
+          set -euo pipefail
+
+          STOP_REASON=$(jq -r '.scan.stopReason // "unknown"' "${PROBE_OUTPUT}")
+          TRUNCATED=$(jq -r 'if (.scan.truncated | type) == "boolean" then (.scan.truncated | tostring) else "unknown" end' "${PROBE_OUTPUT}")
+          SESSIONS_SCANNED=$(jq -r '.scan.sessionsScanned // "unknown"' "${PROBE_OUTPUT}")
+
+          case "${STOP_REASON}" in
+            exhausted|maxSessions|deadline) ;;
+            *) STOP_REASON="unknown" ;;
+          esac
+          case "${TRUNCATED}" in
+            true|false) ;;
+            *) TRUNCATED="unknown" ;;
+          esac
+          if ! [[ "${SESSIONS_SCANNED}" =~ ^[0-9]+$ ]]; then
+            SESSIONS_SCANNED="unknown"
+          fi
+
+          {
+            echo "stop_reason=${STOP_REASON}"
+            echo "truncated=${TRUNCATED}"
+            echo "sessions_scanned=${SESSIONS_SCANNED}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Jules account probe — session scan"
+            echo ""
+            echo "| stopReason | truncated | sessionsScanned |"
+            echo "|---|---|---|"
+            echo "| \`${STOP_REASON}\` | \`${TRUNCATED}\` | ${SESSIONS_SCANNED} |"
+            echo ""
+            echo "When \`truncated\` is \`true\`, account-wide totals are lower bounds:" \
+              "sessions past the scan cap (including old stuck \`inProgress\` ones) are not counted."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ "${TRUNCATED}" != "false" ]; then
+            echo "::warning title=Probe scan truncated::stopReason=${STOP_REASON}, sessionsScanned=${SESSIONS_SCANNED}; totals are lower bounds."
+          fi
+
       - name: Upload probe results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -84,6 +134,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PROBE_RESULT: ${{ needs.probe.result }}
+          SCAN_STOP_REASON: ${{ needs.probe.outputs.stop_reason }}
+          SCAN_TRUNCATED: ${{ needs.probe.outputs.truncated }}
+          SCAN_SESSIONS: ${{ needs.probe.outputs.sessions_scanned }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REPO: ${{ github.repository }}
         run: |
@@ -117,7 +170,52 @@ jobs:
             --json number \
             --jq '.[0].number')
 
-          if [ "${PROBE_RESULT}" = "failure" ] || [ "${PROBE_RESULT}" = "timed_out" ]; then
+          # Re-sanitize job outputs to fixed enums/integers before rendering.
+          case "${SCAN_STOP_REASON:-}" in
+            exhausted|maxSessions|deadline) ;;
+            *) SCAN_STOP_REASON="unknown" ;;
+          esac
+          case "${SCAN_TRUNCATED:-}" in
+            true|false) ;;
+            *) SCAN_TRUNCATED="unknown" ;;
+          esac
+          if ! [[ "${SCAN_SESSIONS:-}" =~ ^[0-9]+$ ]]; then
+            SCAN_SESSIONS="unknown"
+          fi
+          SCAN_INFO="scan: stopReason=${SCAN_STOP_REASON}, truncated=${SCAN_TRUNCATED}, sessionsScanned=${SCAN_SESSIONS}"
+
+          # Healthy only when the job result is `success` AND the session scan
+          # completed or hit the session cap. `cancelled` (job-level timeout),
+          # `skipped`, `timed_out`, a `deadline` scan stop, and missing/unknown
+          # scan metadata are unhealthy and never trigger "Recovered" (#799).
+          HEALTH="${PROBE_RESULT}"
+          if [ "${PROBE_RESULT}" = "success" ]; then
+            case "${SCAN_STOP_REASON}" in
+              exhausted|maxSessions) ;;
+              *) HEALTH="scan-inconclusive" ;;
+            esac
+          fi
+
+          if [ "${HEALTH}" != "success" ]; then
+            case "${HEALTH}" in
+              scan-inconclusive)
+                ERROR_CLASS="probe-scan-inconclusive"
+                SUMMARY="Jules account probe exited 0 but the session scan did not complete; result is inconclusive (${SCAN_INFO})"
+                ;;
+              failure)
+                ERROR_CLASS="probe-exit-nonzero"
+                SUMMARY="Jules account probe exited non-zero; check workflow run logs for details"
+                ;;
+              cancelled|timed_out)
+                ERROR_CLASS="probe-cancelled-or-timed-out"
+                SUMMARY="Jules account probe was cancelled or hit the job timeout; result is inconclusive"
+                ;;
+              *)
+                ERROR_CLASS="probe-result-not-success"
+                SUMMARY="Jules account probe did not report success; check workflow run logs for details"
+                ;;
+            esac
+
             # Post sanitized failure comment.
             # SECURITY: Only the four allowlisted fields are included.
             # Raw error messages, session IDs, and source-context identifiers
@@ -126,8 +224,8 @@ jobs:
 
           | Field | Value |
           |---|---|
-          | Error class | \`probe-exit-nonzero\` |
-          | Summary | Jules account probe exited non-zero; check workflow run logs for details |
+          | Error class | \`${ERROR_CLASS}\` |
+          | Summary | ${SUMMARY} |
           | Run | ${RUN_URL} |"
 
             gh issue comment "${ISSUE_NUMBER}" \
@@ -137,7 +235,7 @@ jobs:
             echo "::warning title=Probe failed::Jules account probe failed at ${PROBED_AT}. See tracking issue #${ISSUE_NUMBER}."
 
           else
-            # Probe succeeded — check if the last comment is a failure (recovery path).
+            # Probe result is exactly `success` — check if the last comment is a failure (recovery path).
             LAST_COMMENT_BODY=$(gh issue view "${ISSUE_NUMBER}" \
               --repo "${REPO}" \
               --json comments \
@@ -175,7 +273,7 @@ jobs:
                 RUNS_LABEL="${FAILURE_COUNT} failed runs"
               fi
 
-              RECOVERY="✅ Recovered at ${PROBED_AT} after ${RUNS_LABEL} (since ${FIRST_TS})"
+              RECOVERY="✅ Recovered at ${PROBED_AT} after ${RUNS_LABEL} (since ${FIRST_TS}) — ${SCAN_INFO}"
               gh issue comment "${ISSUE_NUMBER}" \
                 --repo "${REPO}" \
                 --body "${RECOVERY}"

@@ -26,8 +26,28 @@
  */
 
 import { jules } from "@google/jules-sdk";
-import type { JulesClient, SessionResource, Source } from "@google/jules-sdk";
+import type { JulesClient, SessionResource } from "@google/jules-sdk";
+import { CURRENT_REPO_SOURCE } from "./archive-stale-sessions.js";
 import { assertFleetEnvironment } from "./env.js";
+
+/**
+ * Session-scan bounds (#799). The account holds 1,000+ sessions across repos;
+ * walking every page exceeded the 5-minute workflow timeout. The Jules list
+ * API is assumed newest-first (the SDK's incremental `sync()` relies on this
+ * ordering; not verified against the live API), so the cap keeps the first
+ * sessions returned. When the scan stops early, totals are lower bounds and
+ * `scan.truncated` is true: older stuck `inProgress` sessions beyond the cap
+ * are not counted. The installed SDK offers no documented server-side state
+ * filter (`sessions({ filter })` is an AIP-160 string documented only for
+ * `archived`; `select({ where: { state } })` queries the local cache), so the
+ * probe cannot ask the API for active sessions only.
+ *
+ * The deadline covers sources + sessions. A `deadline` stop means the result
+ * is inconclusive; the workflow `notify` job must not report recovery for it.
+ */
+export const DEFAULT_MAX_SESSIONS = 500;
+export const DEFAULT_SESSION_SCAN_DEADLINE_MS = 120_000;
+export const SESSION_PAGE_SIZE = 100;
 
 // States that count as "active" (consuming quota)
 const ACTIVE_STATES = new Set([
@@ -59,10 +79,34 @@ export interface SourceSessionSummary {
   inProgressAges: SessionAgeEntry[];
 }
 
+export type SessionScanStopReason = "exhausted" | "maxSessions" | "deadline";
+
+export interface SessionScanSummary {
+  sessionsScanned: number;
+  maxSessions: number;
+  deadlineMs: number;
+  stopReason: SessionScanStopReason;
+  truncated: boolean;
+}
+
+export interface RepoScopedSummary {
+  sourceName: string;
+  sessions: number;
+  activeSessions: number;
+  inProgressSessions: number;
+}
+
+export interface AccountProbeOptions {
+  maxSessions?: number;
+  deadlineMs?: number;
+}
+
 export interface AccountProbeEnvelope {
   probedAt: string;
   sources: ProbeSource[];
   sessionsBySource: SourceSessionSummary[];
+  scan: SessionScanSummary;
+  repoScoped: RepoScopedSummary;
   totals: {
     sources: number;
     sessions: number;
@@ -85,31 +129,117 @@ function formatAgeDuration(ageMs: number): string {
   return `${minutes}m`;
 }
 
-export async function runAccountProbe(client: JulesClient): Promise<AccountProbeEnvelope> {
-  const probedAt = new Date().toISOString();
+const DEADLINE = Symbol("deadline");
 
-  // Collect registered sources (read-only)
+/** Race one iterator step against an absolute wall-clock deadline. */
+async function nextBefore<T>(
+  iterator: AsyncIterator<T>,
+  deadlineAt: number,
+): Promise<IteratorResult<T> | typeof DEADLINE> {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) {
+    return DEADLINE;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof DEADLINE>((resolve) => {
+    timer = setTimeout(() => resolve(DEADLINE), remaining);
+  });
+  try {
+    return await Promise.race([iterator.next(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Stop a cursor without waiting on a possibly hung in-flight page fetch. */
+function releaseIterator<T>(iterator: AsyncIterator<T>): void {
+  void Promise.resolve(iterator.return?.()).catch(() => undefined);
+}
+
+function validateBounds(maxSessions: number, deadlineMs: number): void {
+  if (!Number.isInteger(maxSessions) || maxSessions < 1) {
+    throw new Error(`maxSessions must be a positive integer; got ${maxSessions}`);
+  }
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
+    throw new Error(`deadlineMs must be a positive number; got ${deadlineMs}`);
+  }
+}
+
+/**
+ * Pull sessions until the list is exhausted, `maxSessions` is reached, or the
+ * absolute `deadlineAt` passes. Each `next()` is raced against the remaining
+ * budget, so a hung page fetch is bounded too. At the cap, one extra item is
+ * peeked so a list of exactly `maxSessions` reports `exhausted`, not truncated.
+ */
+export async function collectSessionsBounded(
+  client: JulesClient,
+  maxSessions: number,
+  deadlineAt: number,
+): Promise<{ sessions: SessionResource[]; stopReason: SessionScanStopReason }> {
+  const sessions: SessionResource[] = [];
+  const iterator = client
+    .sessions({ pageSize: Math.min(SESSION_PAGE_SIZE, maxSessions), persist: false })
+    [Symbol.asyncIterator]();
+
+  while (true) {
+    const step = await nextBefore(iterator, deadlineAt);
+    if (step === DEADLINE) {
+      releaseIterator(iterator);
+      return { sessions, stopReason: "deadline" };
+    }
+    if (step.done) {
+      return { sessions, stopReason: "exhausted" };
+    }
+    if (sessions.length >= maxSessions) {
+      // Peeked item exists beyond the cap: the list really is truncated.
+      releaseIterator(iterator);
+      return { sessions, stopReason: "maxSessions" };
+    }
+    sessions.push(step.value);
+  }
+}
+
+async function collectSourcesBounded(
+  client: JulesClient,
+  deadlineAt: number,
+): Promise<{ sources: ProbeSource[]; timedOut: boolean }> {
   const sources: ProbeSource[] = [];
-  for await (const source of client.sources()) {
-    const entry: ProbeSource = {
-      name: source.name,
-      id: source.id,
-      type: source.type,
-    };
+  const iterator = client.sources()[Symbol.asyncIterator]();
+  while (true) {
+    const step = await nextBefore(iterator, deadlineAt);
+    if (step === DEADLINE) {
+      releaseIterator(iterator);
+      return { sources, timedOut: true };
+    }
+    if (step.done) {
+      return { sources, timedOut: false };
+    }
+    const source = step.value;
+    const entry: ProbeSource = { name: source.name, id: source.id, type: source.type };
     if (source.type === "githubRepo") {
-      entry.githubRepo = {
-        owner: source.githubRepo.owner,
-        repo: source.githubRepo.repo,
-      };
+      entry.githubRepo = { owner: source.githubRepo.owner, repo: source.githubRepo.repo };
     }
     sources.push(entry);
   }
+}
 
-  // Collect all sessions (read-only); scope to this repo per convention
-  const sessions: SessionResource[] = [];
-  for await (const session of client.sessions()) {
-    sessions.push(session);
-  }
+export async function runAccountProbe(
+  client: JulesClient,
+  options: AccountProbeOptions = {},
+): Promise<AccountProbeEnvelope> {
+  const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
+  const deadlineMs = options.deadlineMs ?? DEFAULT_SESSION_SCAN_DEADLINE_MS;
+  validateBounds(maxSessions, deadlineMs);
+  const probedAt = new Date().toISOString();
+  // One wall-clock budget covers both the sources and the sessions listing.
+  const deadlineAt = Date.now() + deadlineMs;
+
+  const { sources, timedOut: sourcesTimedOut } = await collectSourcesBounded(client, deadlineAt);
+
+  // Bounded, read-only session scan (no write-through cache persistence).
+  const { sessions, stopReason } = sourcesTimedOut
+    ? { sessions: [] as SessionResource[], stopReason: "deadline" as const }
+    : await collectSessionsBounded(client, maxSessions, deadlineAt);
 
   // Aggregate by source
   const now = Date.now();
@@ -154,10 +284,26 @@ export async function runAccountProbe(client: JulesClient): Promise<AccountProbe
     })
   );
 
+  const repoBucket = bySource.get(CURRENT_REPO_SOURCE);
+  const repoScoped: RepoScopedSummary = {
+    sourceName: CURRENT_REPO_SOURCE,
+    sessions: sessions.filter((s) => s.sourceContext?.source === CURRENT_REPO_SOURCE).length,
+    activeSessions: repoBucket?.active ?? 0,
+    inProgressSessions: repoBucket?.inProgress ?? 0,
+  };
+
   return {
     probedAt,
     sources,
     sessionsBySource,
+    scan: {
+      sessionsScanned: sessions.length,
+      maxSessions,
+      deadlineMs,
+      stopReason,
+      truncated: stopReason !== "exhausted",
+    },
+    repoScoped,
     totals: {
       sources: sources.length,
       sessions: sessions.length,
@@ -170,7 +316,19 @@ export async function runAccountProbe(client: JulesClient): Promise<AccountProbe
 async function main(): Promise<void> {
   assertFleetEnvironment({ requireJulesApiKey: true });
   const result = await runAccountProbe(jules);
-  console.log(JSON.stringify(result, null, 2));
+  if (result.scan.truncated) {
+    console.error(
+      `⚠️ jules-account-probe: session scan stopped early (${result.scan.stopReason}) after ` +
+        `${result.scan.sessionsScanned} sessions; totals are lower bounds.`,
+    );
+  }
+  await new Promise<void>((resolve) => {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`, () => resolve());
+  });
+  if (result.scan.stopReason === "deadline") {
+    // A hung page fetch may still hold the event loop open; exit explicitly.
+    process.exit(0);
+  }
 }
 
 if (import.meta.main) {

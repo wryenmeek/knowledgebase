@@ -39,6 +39,22 @@ The probe outputs a JSON envelope with:
 - `sessionsBySource` — active/inProgress session counts per source
 - `totals.activeSessions` — total sessions consuming quota
 - `totals.inProgressSessions` — total sessions in `inProgress` state
+- `repoScoped` — session/active/inProgress counts for `sources/github/wryenmeek/knowledgebase`
+- `scan` — bounded-scan metadata (`sessionsScanned`, `stopReason`, `truncated`).
+  The probe reads at most the first 500 sessions returned (assumed
+  newest-first) or stops after 120 s for the sources + sessions listing
+  (#799); when `truncated` is `true`, account-wide totals are lower bounds
+
+**Trade-off:** the account holds 1,000+ sessions, so the 500-session cap
+almost always truncates (`stopReason: maxSessions`). Old stuck `inProgress`
+sessions beyond the cap drop out of `totals` and `sessionsBySource`. The
+workflow surfaces `stopReason`/`truncated`/`sessionsScanned` in the step
+summary, a warning annotation, and tracking-issue comments. The installed
+`@google/jules-sdk` has no documented server-side state filter:
+`sessions({ filter })` takes an AIP-160 string documented only for
+`archived = true`, and `select({ where: { state } })` queries the local cache
+(populated by paging the same list). Use `archive-stale-sessions.ts` dry-run
+to find old stuck sessions.
 
 ### Step 2: Identify zombie sessions
 
@@ -170,10 +186,18 @@ for await (const session of jules.sessions()) {
 
 ### Jules Account Probe (`jules-account-probe.yml`)
 
-**Trigger:** Manual (`workflow_dispatch` only — no schedule)
+**Trigger:** Scheduled cron `0 0,9,18 * * *` plus manual `workflow_dispatch`
 
 Runs `jules-account-probe.ts` and uploads the JSON output as a workflow
-artifact named `jules-account-probe-<run_id>`.
+artifact named `jules-account-probe-<run_id>`. The `notify` job treats only a
+`success` probe result as healthy: `failure`, `cancelled` (job-level timeout),
+`timed_out`, and `skipped` post a `❌ Probe failed` comment to the
+`probe-tracking` issue and never a `✅ Recovered` comment (#799). A `success`
+result whose session scan stopped at the deadline (or lacks scan metadata)
+posts a `❌ Probe failed` comment with error class `probe-scan-inconclusive`.
+The `Summarize session scan` step writes `stopReason`, `truncated`, and
+`sessionsScanned` to the step summary and job outputs; recovery and
+inconclusive comments include them.
 
 Uses `JULES_API_KEY` as a step-level secret binding (not job-level, per the
 step-scoped secret binding rule).
