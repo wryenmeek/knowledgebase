@@ -257,3 +257,5 @@ Also available as a GitHub Actions workflow: **Actions → Jules Archive Stale S
 - `ci-checks.ts` and `merge-ci.ts` — check-run evaluation plus CI polling behavior used by merge.
 - `session-matching.ts` and `merge-runtime.ts` — deterministic PR/session matching and redispatch state transitions.
 - `fleet-paths.ts` — `.fleet/<date>` path resolver with strict `YYYY_MM_DD` validation and boundary enforcement.
+- `fleet-state.ts` — shared reader for `.fleet/<date>/sessions.json` on the `fleet-state` branch (used by `archive-stale-sessions.ts` and `fleet-merge.ts`).
+- `repo-source.ts` — canonical `CURRENT_REPO_SOURCE` constant; no imports, so read-only scripts can use it without pulling heavier modules.

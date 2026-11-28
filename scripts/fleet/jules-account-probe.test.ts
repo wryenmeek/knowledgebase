@@ -19,7 +19,7 @@ import {
   runAccountProbe,
   type AccountProbeEnvelope,
 } from "./jules-account-probe.ts";
-import { CURRENT_REPO_SOURCE } from "./archive-stale-sessions.js";
+import { CURRENT_REPO_SOURCE } from "./github/repo-source.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
