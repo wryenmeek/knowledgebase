@@ -37,6 +37,8 @@ from pathlib import Path
 
 import yaml
 
+GIT_TIMEOUT_SECONDS = 30
+
 
 # =============================================================================
 # Primitive 1 — build_fixture_repo
@@ -73,6 +75,7 @@ def build_fixture_repo(
         check=True,
         capture_output=True,
         env=_hermetic_git_env(),
+        timeout=GIT_TIMEOUT_SECONDS,
     )
 
     repo = tmp_path / "repo"
@@ -149,6 +152,7 @@ def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=True,
         env=_hermetic_git_env(),
+        timeout=GIT_TIMEOUT_SECONDS,
     )
 
 

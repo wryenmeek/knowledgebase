@@ -638,3 +638,21 @@ def test_persist_step_rejects_non_numeric_retry_delay(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "must be 0-99" in result.stdout
 
+
+
+def test_harness_git_subprocesses_are_bounded_by_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_run = subprocess.run
+    timeouts: list[object] = []
+
+    def recording_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        timeouts.append(kwargs.get("timeout"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+
+    build_fixture_repo(tmp_path, branches={"main": {"README.md": "x\n"}})
+
+    assert timeouts
+    assert all(isinstance(t, (int, float)) and t > 0 for t in timeouts), timeouts

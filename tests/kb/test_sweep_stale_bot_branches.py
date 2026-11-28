@@ -300,3 +300,15 @@ def test_dry_run_unaffected_by_event_guard(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(sweep, "delete_branch", lambda _n: pytest.fail("dry-run deleted"))
 
     assert sweep.main(["--dry-run"]) == 0
+
+
+def test_run_timeout_raises_bounded_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(cmd: list[str], **kwargs: object) -> None:
+        raise sweep.subprocess.TimeoutExpired(cmd, kwargs["timeout"], output="ghs_leakedtokenvalue")
+
+    monkeypatch.setattr(sweep.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match=r"^git for-each-ref timed out after 15s$") as excinfo:
+        sweep._run(["git", "for-each-ref", "refs/remotes/origin/"])
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__ is True
