@@ -4,7 +4,7 @@
 
 ## Status
 
-Accepted — amended in-place: extend sensitive-path defense to `.github/actions/**` (see § Amendment); extends ADR-019 and resolves Issue #310
+Accepted — amended in-place: extend sensitive-path defense to `.github/actions/**` (see § Amendment); amended in-place: extend sensitive-path defense to Fleet dependency files (see § Amendment 2); extends ADR-019 and resolves Issue #310
 
 ## Context
 
@@ -272,11 +272,40 @@ If multi-operator deployment is adopted later (per ADR-035 Tier-3 revisit
 flipped ON for `.github/workflows/**` and `.github/actions/**` together as
 part of that transition (tracked in Issue #364 CODEOWNERS evaluation).
 
+## Amendment 2
+
+**Date:** 2026-11-28. **Issue:** #820 (follow-up F8 of #813).
+
+### What changed
+
+`scripts/fleet/package.json` and `scripts/fleet/bun.lock` are now sensitive
+paths. They were added to `scripts/kb/contracts.py::SENSITIVE_PATHS`,
+`.github/CODEOWNERS`, and the `sensitive paths` glossary entry in `CONTEXT.md`.
+Commit-scope-check gate B accepts the `fleet` or `deps` token for these paths.
+
+### Why
+
+The Fleet workflows install dependencies from this manifest and lockfile, then
+run the code in steps that hold Jules and fleet-orchestrator credentials. A PR
+that changes a dependency version, adds a package, or rewrites a resolved
+lockfile URL or integrity hash changes the code that runs with those secrets.
+That is the same secret-handling trust boundary as `.github/workflows/**` and
+`.github/actions/**`, so these files get the same CODEOWNERS notification and
+gate B acknowledgement.
+
+### What didn't change
+
+- The App's installation grant and the `workflows:write` exclusion.
+- `require_code_owner_reviews` stays OFF; CODEOWNERS remains advisory.
+- Other `scripts/fleet/**` source files are not added. Their review stays with
+  the existing Fleet PR review flow.
+
 ## References
 
 - Issue #310 — Fleet Phase 2a auto-merge GitHub App token (resolves)
 - Issue #311 — Fleet dispatch tracker comment permission gap (resolves)
 - Issue #385 — Extract fleet-orchestrator App token mint into composite action (Amendment trigger)
+- Issue #820 — Fleet dependency manifest and lockfile as sensitive paths (Amendment 2 trigger)
 - ADR-019 — Fleet Jules orchestration (extended)
 - PR #378 — Initial diagnostic shipment (corrected by this ADR)
 - PR #397 — Composite action extraction + Amendment governance surface updates

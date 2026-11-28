@@ -67,6 +67,8 @@ GATE_B_TOKENS: frozenset[str] = frozenset(
         "workflows",
         "pre-commit",
         "jules",
+        "fleet",
+        "deps",
     }
 )
 
@@ -96,6 +98,8 @@ _PATH_TO_TOKENS: dict[str, tuple[str, ...]] = {
     ".github/workflows/": ("workflows",),
     ".jules/bolt.md": ("jules",),
     ".jules/sentinel.md": ("jules",),
+    "scripts/fleet/package.json": ("fleet", "deps"),
+    "scripts/fleet/bun.lock": ("fleet", "deps"),
 }
 
 

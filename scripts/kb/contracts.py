@@ -126,6 +126,8 @@ SENSITIVE_PATHS: tuple[str, ...] = (
     ".github/actions/",
     ".jules/bolt.md",
     ".jules/sentinel.md",
+    "scripts/fleet/package.json",
+    "scripts/fleet/bun.lock",
 )
 
 # ADR-029 pytest migration ratchet. Decrement after each unittest-to-pytest

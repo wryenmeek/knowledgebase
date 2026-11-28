@@ -136,6 +136,11 @@ def test_gate_b(
         # Missing token: neither path is acknowledged.
         ("fix: routine cleanup", [".jules/bolt.md"], False),
         ("fix: routine cleanup", [".jules/sentinel.md"], False),
+        # Issue #820: Fleet dependency manifest and lockfile.
+        ("chore(deps): bump sdk in /scripts/fleet", ["scripts/fleet/bun.lock"], True),
+        ("fleet: pin jules sdk", ["scripts/fleet/package.json"], True),
+        ("fix: routine cleanup", ["scripts/fleet/package.json"], False),
+        ("fix: routine cleanup", ["scripts/fleet/bun.lock"], False),
         # ``Wikipedia`` must NOT match ``wiki`` (word-boundary enforcement).
         ("Wikipedia article", ["wiki/page.md"], False),
         # ``Adrian`` must NOT match ``adr`` (word-boundary enforcement).
@@ -169,6 +174,8 @@ def test_gate_b_token_set_is_pinned() -> None:
         "workflows",
         "pre-commit",
         "jules",
+        "fleet",
+        "deps",
     })
     assert GATE_B_TOKENS == expected, (
         f"GATE_B_TOKENS drifted from spec. "
@@ -189,6 +196,19 @@ def test_gate_b_jules_memory_paths_repro() -> None:
         "jules-memory: append bolt learning entry", "", [".jules/bolt.md"]
     )
     assert passed is True, f"expected gate B to pass; got errors={errors}"
+
+
+@pytest.mark.parametrize(
+    "path", ["scripts/fleet/package.json", "scripts/fleet/bun.lock"]
+)
+def test_gate_b_flags_fleet_dependency_files(path: str) -> None:
+    """Issue #820: Fleet dependency files are sensitive and acknowledgeable."""
+    from scripts.kb.contracts import SENSITIVE_PATHS  # noqa: PLC0415
+
+    assert path in SENSITIVE_PATHS
+    passed, errors = check_gate_b("fix: routine cleanup", "", [path])
+    assert passed is False
+    assert any("fleet" in e and "deps" in e for e in errors), errors
 
 
 # ---------------------------------------------------------------------------
