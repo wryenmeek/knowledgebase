@@ -4,7 +4,7 @@
 
 ## Status
 
-Accepted — extends ADR-019
+Accepted — amended in-place: deferral reaffirmed at the 2026-11-28 revisit; next revisit 2027-01-31, gated on #799 (see § Amendment); extends ADR-019
 
 ## Context
 
@@ -120,6 +120,13 @@ This ADR is fully reversible at the 2026-07-21 revisit. To reverse before
 If the 2026-07-21 revisit reaffirms the deferral, the simplest action is to
 file a brief Amendment section on this ADR documenting the second deferral
 decision plus the next revisit date.
+
+## Amendment
+
+- **Date:** 2026-11-28
+- **What changed:** The overdue 2026-07-21 revisit was held through issue #353. The operator reaffirmed the deferral (option A). The next revisit date is **2027-01-31**. The revisit is valid only after #799 is fixed: the fleet canary (`jules-account-probe.yml`) must produce real success/failure signals again, because commitment 3 (operational visibility) is not met today. In the last 100 runs there were 90 cancelled by timeout, 10 failures and 0 successes, and cancelled runs posted false "Recovered" comments on #368.
+- **Why:** Tiers 0–2 of #341 shipped (probe schedule, `fleet-submit-prs`, label-driven dispatch per ADR-033). There is no measured outage-recovery gap that justifies Tier 3, and the outage signal that the revisit depends on is currently invalid.
+- **What did not change:** Commitments 1–4 stay in force. `scripts/fleet/` stays Jules-first. The revisit stays operator-driven. #341 stays `needs-info` and tracks the Tier 3 remainder only.
 
 ## Related decisions
 
