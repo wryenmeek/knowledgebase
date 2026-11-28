@@ -15,7 +15,20 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const FLEET_DATE_PATTERN = /^\d{4}_\d{2}_\d{2}$/;
+export const FLEET_DATE_PATTERN = /^\d{4}_\d{2}_\d{2}$/;
+
+export function isFleetDate(value: string): boolean {
+  return FLEET_DATE_PATTERN.test(value);
+}
+
+export function assertFleetDate(fleetDate: string): string {
+  if (!isFleetDate(fleetDate)) {
+    throw new Error(
+      `Invalid FLEET_PENDING_DATE "${fleetDate}"; expected YYYY_MM_DD format.`
+    );
+  }
+  return fleetDate;
+}
 
 export function findFleetRepoRoot(startDirectory?: string): string {
   let currentDirectory = path.resolve(startDirectory ?? process.cwd());
@@ -38,11 +51,7 @@ export function findFleetRepoRoot(startDirectory?: string): string {
 }
 
 export function resolveFleetDir(root: string, fleetDate: string): string {
-  if (!FLEET_DATE_PATTERN.test(fleetDate)) {
-    throw new Error(
-      `Invalid FLEET_PENDING_DATE "${fleetDate}"; expected YYYY_MM_DD format.`
-    );
-  }
+  assertFleetDate(fleetDate);
 
   const fleetRoot = path.resolve(root, ".fleet");
   const fleetDir = path.resolve(fleetRoot, fleetDate);

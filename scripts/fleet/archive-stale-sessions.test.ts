@@ -637,4 +637,36 @@ describe("buildSessionIssueIndexFromFleet", () => {
     expect(index.get("session-1")).toEqual([350, 351]);
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
+
+  test("reads sessions.json from origin/fleet-state and skips non-date dirs (#375)", () => {
+    const tempRoot = fs.mkdtempSync(path.join(process.cwd(), "tmp-fleet-state-join-"));
+    try {
+      for (const dir of ["2026_06_22", "not-a-date"]) {
+        fs.mkdirSync(path.join(tempRoot, dir), { recursive: true });
+        fs.writeFileSync(
+          path.join(tempRoot, dir, "issue_tasks.json"),
+          JSON.stringify({ tasks: [{ id: "task-one", issues: [375] }] })
+        );
+      }
+      const calls: string[][] = [];
+      const git = (args: string[]): string => {
+        calls.push(args);
+        if (args[0] === "fetch") return "";
+        if (args[args.length - 1] !== "refs/remotes/origin/fleet-state:.fleet/2026_06_22/sessions.json") {
+          throw new Error("missing");
+        }
+        return args[0] === "show"
+          ? JSON.stringify([{ taskId: "task-one", sessionId: "session-remote" }])
+          : "";
+      };
+
+      const index = buildSessionIssueIndexFromFleet(tempRoot, { git });
+
+      expect(index.get("session-remote")).toEqual([375]);
+      expect(calls.filter((args) => args[0] === "fetch")).toHaveLength(1);
+      expect(calls.some((args) => args.join(" ").includes("not-a-date"))).toBe(false);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
 });

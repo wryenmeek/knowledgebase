@@ -46,6 +46,13 @@ import path from "node:path";
 import { Octokit } from "octokit";
 import { assertFleetEnvironment } from "./env.js";
 import { restoreIssueAfterFailure } from "./fleet-dispatch.js";
+import { isFleetDate } from "./github/fleet-paths.js";
+import {
+  createGitRunner,
+  fetchFleetState,
+  readFleetSessions,
+  type GitRunner,
+} from "./github/fleet-state.js";
 
 /** Canonical source identifier for this repository. */
 export const CURRENT_REPO_SOURCE = "sources/github/wryenmeek/knowledgebase";
@@ -90,8 +97,8 @@ export interface ArchiveEnvelope {
   /**
    * Per-session warnings for non-fatal pre-flight skip conditions (e.g.,
    * current-repo session whose `sessionId → issue` join cannot be resolved
-   * because `.fleet/<date>/sessions.json` was never persisted to `main` for
-   * that dispatch date). The session is skipped from archive instead of
+   * because `.fleet/<date>/sessions.json` is on neither `origin/fleet-state`
+   * nor the local checkout for that dispatch date — see issue #375). The session is skipped from archive instead of
    * mass-aborting the batch. See ADR-033 (label-driven dispatch adoption).
    */
   skipped: Array<{ sessionId: string; reason: string }>;
@@ -106,7 +113,15 @@ export interface ArchiveApplyHooks {
   restoreIssueLabels?: (issueNumber: number) => Promise<void>;
 }
 
-export function buildSessionIssueIndexFromFleet(fleetRoot: string): Map<string, number[]> {
+export interface SessionIssueIndexOptions {
+  /** Consult `origin/fleet-state` (issue #375) before local sessions.json files. */
+  git?: GitRunner;
+}
+
+export function buildSessionIssueIndexFromFleet(
+  fleetRoot: string,
+  options: SessionIssueIndexOptions = {}
+): Map<string, number[]> {
   const index = new Map<string, number[]>();
   if (!fs.existsSync(fleetRoot)) {
     return index;
@@ -114,19 +129,26 @@ export function buildSessionIssueIndexFromFleet(fleetRoot: string): Map<string, 
 
   const dateDirs = fs
     .readdirSync(fleetRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory());
+    .filter((entry) => entry.isDirectory() && isFleetDate(entry.name));
+
+  if (options.git) {
+    fetchFleetState(options.git);
+  }
 
   for (const dateDir of dateDirs) {
-    const sessionsPath = path.join(fleetRoot, dateDir.name, "sessions.json");
     const tasksPath = path.join(fleetRoot, dateDir.name, "issue_tasks.json");
-    if (!fs.existsSync(sessionsPath) || !fs.existsSync(tasksPath)) {
+    if (!fs.existsSync(tasksPath)) {
+      continue;
+    }
+    const mapping = readFleetSessions(dateDir.name, {
+      git: options.git,
+      fetch: false,
+      localFleetRoot: fleetRoot,
+    });
+    if (mapping === null) {
       continue;
     }
 
-    const sessions = JSON.parse(fs.readFileSync(sessionsPath, "utf8")) as Array<{
-      taskId?: unknown;
-      sessionId?: unknown;
-    }>;
     const tasksPayload = JSON.parse(fs.readFileSync(tasksPath, "utf8")) as {
       tasks?: Array<{ id?: unknown; issues?: unknown }>;
     };
@@ -141,10 +163,7 @@ export function buildSessionIssueIndexFromFleet(fleetRoot: string): Map<string, 
       taskIssueMap.set(task.id, issueNumbers);
     }
 
-    for (const session of sessions) {
-      if (typeof session.taskId !== "string" || typeof session.sessionId !== "string") {
-        continue;
-      }
+    for (const session of mapping.sessions) {
       const issues = taskIssueMap.get(session.taskId);
       if (issues && issues.length > 0) {
         index.set(session.sessionId, issues);
@@ -286,9 +305,10 @@ export async function archiveStaleSessions(
     // PRE-FLIGHT: Resolve issue joins for all current-repo candidates BEFORE
     // any archive() mutation runs. ADR-033 requires that archived current-repo
     // sessions restore their linked issues' labels — but the join lookup
-    // depends on `.fleet/<date>/sessions.json` being available locally, which
-    // depends on prior dispatch runs having persisted it. When the index is
-    // sparse (a known structural gap pre-Tier-3), skip the affected session
+    // depends on `.fleet/<date>/sessions.json` being readable from
+    // `origin/fleet-state` (persisted by fleet-dispatch-after-merge.yml since
+    // issue #375) or the local checkout. When the index is sparse (e.g.
+    // dispatches that predate #375), skip the affected session
     // with a recorded warning instead of mid-batch throwing. This preserves
     // partial progress and surfaces the gap in the envelope for operator
     // follow-up.
@@ -306,8 +326,8 @@ export async function archiveStaleSessions(
             reason:
               `No issue mapping found for current-repo session ${candidate.sessionId}. ` +
               "This typically means the dispatch-date `.fleet/<date>/sessions.json` is " +
-              "not available locally (it is not persisted to `main` post-dispatch — see " +
-              "issue #305 follow-up). Session skipped to avoid label-state drift.",
+              "on neither `origin/fleet-state` nor the local checkout (dispatches before " +
+              "issue #375 did not persist it). Session skipped to avoid label-state drift.",
           });
           continue;
         }
@@ -373,7 +393,9 @@ async function main(): Promise<void> {
   }
 
   const repoRoot = path.resolve(import.meta.dir, "..", "..");
-  const issueIndex = buildSessionIssueIndexFromFleet(path.join(repoRoot, ".fleet"));
+  const issueIndex = buildSessionIssueIndexFromFleet(path.join(repoRoot, ".fleet"), {
+    git: createGitRunner(repoRoot),
+  });
   const [, , owner, repo] = CURRENT_REPO_SOURCE.split("/");
   const octokit = process.env.GITHUB_TOKEN
     ? (new Octokit({ auth: process.env.GITHUB_TOKEN }) as never)

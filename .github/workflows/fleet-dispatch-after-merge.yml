@@ -23,6 +23,8 @@
 #        cycle starts clean.
 #     2. Pulls the freshly merged main with the planning artifacts.
 #     3. Runs fleet-dispatch.ts to spawn one Jules agent session per task.
+#     4. Persists .fleet/<date>/sessions.json to fleet-state (issue #375)
+#        so archive-stale-sessions.ts and fleet-merge.ts can read it.
 #
 # Why this is split from fleet-dispatch.yml (Phase 2a):
 #   Branch protection on main requires the CI-2 diagnostics check to pass
@@ -353,3 +355,81 @@ jobs:
           # (from unprotected fleet-state) cannot inject git flags like --upload-pack.
           git pull --ff-only origin -- "$FLEET_BASE_BRANCH"
           bun fleet-dispatch.ts
+
+      # Issue #375 / ADR-019 Amendment 5: persist the sessionId -> taskId
+      # mapping that fleet-dispatch.ts wrote to .fleet/<date>/sessions.json
+      # onto the unprotected fleet-state branch (never main), so
+      # archive-stale-sessions.ts and fleet-merge.ts can read it on any runner
+      # via scripts/fleet/github/fleet-state.ts. Same channel and concurrency
+      # group (fleet-dispatch-label-driven) as the .fleet/.pending_session
+      # clear above. always(): fleet-dispatch.ts may exit non-zero after
+      # writing a partial mapping; a missing file is a no-op.
+      - name: Persist session mapping to fleet-state
+        if: always() && steps.session.outputs.have_session == 'true'
+        env:
+          # SECURITY: pending_date originates from the unprotected fleet-state
+          # branch; route through env and re-validate before building paths.
+          FLEET_PENDING_DATE: ${{ steps.session.outputs.pending_date }}
+          # ADR-036: prefer the fleet-orchestrator App token; fall back to the
+          # checkout-persisted GITHUB_TOKEN (contents: write) when unavailable.
+          FLEET_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$FLEET_PENDING_DATE" =~ ^[0-9]{4}_[0-9]{2}_[0-9]{2}$ ]]; then
+            echo "⚠️  pending_date ($FLEET_PENDING_DATE) is not YYYY_MM_DD. Refusing to persist session mapping."
+            exit 1
+          fi
+          SESSIONS_REL=".fleet/${FLEET_PENDING_DATE}/sessions.json"
+          if [ ! -f "$SESSIONS_REL" ]; then
+            echo "ℹ️  ${SESSIONS_REL} was not written by fleet-dispatch.ts; nothing to persist."
+            exit 0
+          fi
+          if ! jq -e 'type == "array"' "$SESSIONS_REL" >/dev/null; then
+            echo "⚠️  ${SESSIONS_REL} is not a JSON array. Refusing to persist a malformed mapping."
+            exit 1
+          fi
+          STAGED="${RUNNER_TEMP:?RUNNER_TEMP must be set}/fleet-sessions.json"
+          cp -- "$SESSIONS_REL" "$STAGED"
+          # Remove the untracked copy so switching to fleet-state never trips
+          # "untracked working tree file would be overwritten" on re-runs.
+          rm -f -- "$SESSIONS_REL"
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          PUSH_AUTH=()
+          if [ -n "$FLEET_APP_TOKEN" ]; then
+            BASIC_AUTH=$(printf 'x-access-token:%s' "$FLEET_APP_TOKEN" | base64 -w0)
+            echo "::add-mask::${BASIC_AUTH}"
+            # Empty value first resets the checkout-persisted extraheader.
+            PUSH_AUTH=(-c "http.https://github.com/.extraheader=" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}")
+          fi
+
+          # fleet-plan.yml (group fleet-plan) also pushes to fleet-state, so a
+          # non-fast-forward rejection is retried from a fresh fetch.
+          PERSISTED=false
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "+refs/heads/fleet-state:refs/remotes/origin/fleet-state"
+            git checkout -f -B fleet-state refs/remotes/origin/fleet-state
+            mkdir -p -- ".fleet/${FLEET_PENDING_DATE}"
+            cp -- "$STAGED" "$SESSIONS_REL"
+            # .fleet/** is gitignored on main; -f stages the control-plane file.
+            git add -f -- "$SESSIONS_REL"
+            if git diff --cached --quiet; then
+              echo "ℹ️  fleet-state already holds the current ${SESSIONS_REL}."
+              PERSISTED=true
+              break
+            fi
+            git commit -m "chore(fleet): persist session mapping for ${FLEET_PENDING_DATE}"
+            if git "${PUSH_AUTH[@]}" push origin -- HEAD:refs/heads/fleet-state; then
+              echo "✅ ${SESSIONS_REL} persisted to fleet-state."
+              PERSISTED=true
+              break
+            fi
+            echo "⚠️  Push to fleet-state rejected (attempt ${attempt}/3); retrying from a fresh fetch."
+            sleep $((attempt * 5))
+          done
+          git checkout -f main
+          if [ "$PERSISTED" != "true" ]; then
+            echo "❌ Failed to persist ${SESSIONS_REL} to fleet-state after 3 attempts."
+            exit 1
+          fi

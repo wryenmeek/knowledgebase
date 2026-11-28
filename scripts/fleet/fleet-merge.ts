@@ -39,6 +39,11 @@ import {
 import { inspectPullRequestChangedFiles } from "./github/pr-file-sanity.js";
 import { findFleetRepoRoot, resolveFleetDir } from "./github/fleet-paths.js";
 import {
+  createGitRunner,
+  fleetSessionsRelativePath,
+  readFleetSessions,
+} from "./github/fleet-state.js";
+import {
   handleFleetFatalError,
   logMutationAttemptFailure,
 } from "./_fleet_output.js";
@@ -239,11 +244,23 @@ export async function main(): Promise<void> {
   // Load task ordering (already sorted by risk in the analysis phase)
   const analysis = (await Bun.file(path.join(fleetDir, "issue_tasks.json")).json()) as IssueAnalysis;
 
-  // Load session mapping written by fleet-dispatch.ts
-  const sessions = (await Bun.file(path.join(fleetDir, "sessions.json")).json()) as Array<{
-    taskId: string;
-    sessionId: string;
-  }>;
+  // Load the session mapping written by fleet-dispatch.ts and persisted to
+  // the fleet-state branch by fleet-dispatch-after-merge.yml (issue #375).
+  const sessionMapping = readFleetSessions(date, {
+    git: createGitRunner(root),
+    localFleetRoot: path.dirname(fleetDir),
+  });
+  if (sessionMapping === null) {
+    throw new PreflightFailureError({
+      contract: MUTATION_EXECUTION_CONTRACT,
+      operation: "fleet-merge:redispatch",
+      classification: "preflight",
+      failures: [
+        `Session mapping ${fleetSessionsRelativePath(date)} not found on origin/fleet-state or in the local checkout.`,
+      ],
+    });
+  }
+  const sessions = sessionMapping.sessions;
 
   // Find open PRs created by fleet sessions
   async function findFleetPRs() {

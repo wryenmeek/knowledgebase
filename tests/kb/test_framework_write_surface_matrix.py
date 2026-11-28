@@ -647,7 +647,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "scripts/fleet/fleet-dispatch.ts": {
         "Runtime mode": ("blocking-only", "external", "issue-label transitions"),
-        "Writable paths": (".fleet/<date>/sessions.json", "non-governed fleet artifact"),
+        "Writable paths": (".fleet/<date>/sessions.json", "non-governed fleet artifact", "`fleet-state` branch only", "never written to `main`"),
         "Lock requirements": ("None within the repository", "fleet-dispatch-label-driven"),
         "Artifact / schema owners": ("ADR-019", "ADR-033", ".github/workflows/fleet-dispatch-after-merge.yml", "@google/jules-sdk"),
         "Hard-fail behavior": ("missing/invalid planning artifact", "base-branch ≠ `main`", "label-event pagination failure", "0/0/0 staged-diff", "fail closed"),

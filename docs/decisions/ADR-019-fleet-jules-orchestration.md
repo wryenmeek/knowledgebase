@@ -1,7 +1,7 @@
 # ADR-019: Jules-based fleet orchestration for parallel issue-to-PR dispatch
 
 ## Status
-Accepted — amended in-place: Phase 3 merge trigger changed to event-driven and security hardened (see § Amendment); amended in-place: Phase 2/3 pre-merge sanity checks added (see § Amendment 4); extended by Amendment 3 (Phase 2a/2b auto-merge split; see § Amendment 3); extended by ADR-033 (label-driven dispatch adoption); extended by ADR-036 (fleet-orchestrator GitHub App identity — fleet workflows now use `FLEET_APP_*` instead of the `GH_APP_*` reference in the Layer 6 row body)
+Accepted — amended in-place: Phase 3 merge trigger changed to event-driven and security hardened (see § Amendment); amended in-place: Phase 2/3 pre-merge sanity checks added (see § Amendment 4); amended in-place: session mapping persisted to `fleet-state` (see § Amendment 5); extended by Amendment 3 (Phase 2a/2b auto-merge split; see § Amendment 3); extended by ADR-033 (label-driven dispatch adoption); extended by ADR-036 (fleet-orchestrator GitHub App identity — fleet workflows now use `FLEET_APP_*` instead of the `GH_APP_*` reference in the Layer 6 row body)
 
 ## Date
 2026-04-27
@@ -357,6 +357,46 @@ than that single path.
 - The per-task PR path remains open-scope: only non-empty diff is enforced,
   because task-specific expected file paths come from each task prompt rather
   than a single global path list.
+
+## Amendment 5
+
+### Date
+2026-11-28
+
+### What changed
+
+Issue #375: `fleet-dispatch.ts` writes the `taskId -> sessionId` mapping to
+`.fleet/<date>/sessions.json` in the Phase 2b runner workspace, but nothing
+persisted it, so `archive-stale-sessions.ts` (session -> issue label restore)
+and `fleet-merge.ts` (redispatch) could never read it in CI.
+
+- `.github/workflows/fleet-dispatch-after-merge.yml` gains a
+  `Persist session mapping to fleet-state` step after `Dispatch task sessions`
+  (runs with `if: always()` so partial dispatches are still recorded). It
+  validates `FLEET_PENDING_DATE` as `YYYY_MM_DD`, requires the file to be a
+  JSON array, then commits it to the unprotected `fleet-state` branch with
+  `git push origin -- HEAD:refs/heads/fleet-state` (fetch + rebuild on the
+  fresh tip, 3 attempts). It uses the `FLEET_APP_*` installation token per
+  ADR-036 and shares the existing `fleet-dispatch-label-driven` concurrency
+  group. The mapping is **never** written to `main`.
+- A single reader helper, `scripts/fleet/github/fleet-state.ts`
+  (`readFleetSessions`), fetches `refs/heads/fleet-state` with an explicit
+  refspec, reads `.fleet/<date>/sessions.json` via `git show`, and falls back
+  to the local checkout. It validates the date before building any path or
+  ref and throws on malformed mappings. `archive-stale-sessions.ts` and
+  `fleet-merge.ts` both read through it.
+
+### What did not change
+
+- `.fleet/<date>/issue_tasks.{json,md}` planning artifacts still live on
+  `main` (Amendment 3); only the runtime session mapping lives on
+  `fleet-state`, alongside `.fleet/.pending_session`.
+- Missing mappings still fail closed: archive `--apply` refuses current-repo
+  sessions it cannot join to an issue, and `fleet-merge.ts` redispatch throws a
+  preflight failure.
+- The redispatch write-back in `fleet-merge.ts` and the inline conflict-recovery
+  path in `fleet-merge.yml` still use the local checkout only; pushing those to
+  `fleet-state` is follow-up work.
 
 ## References
 

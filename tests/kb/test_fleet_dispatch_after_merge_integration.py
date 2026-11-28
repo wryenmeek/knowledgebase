@@ -422,3 +422,165 @@ def test_clear_pending_restores_main_for_downstream_steps(tmp_path: Path) -> Non
         f"After clear-pending step, working tree must be on `main`, "
         f"got `{current}`. Layer 8 regression — see commit 0e55f12."
     )
+
+
+# =============================================================================
+# Issue #375 — persist .fleet/<date>/sessions.json to fleet-state
+# =============================================================================
+
+PERSIST_STEP = "Persist session mapping to fleet-state"
+SESSIONS_REL = ".fleet/2026_06_20/sessions.json"
+SESSIONS_CONTENT = '[\n  {"taskId": "task-one", "sessionId": "session-1"}\n]'
+
+
+def _persist_fixture(tmp_path: Path) -> Path:
+    repo = build_fixture_repo(
+        tmp_path,
+        branches={
+            "main": {
+                # Ignores sessions.json (the step must `git add -f`) while
+                # letting the fixture track .fleet/.pending_session.
+                ".gitignore": ".fleet/*/*\n!.fleet/*/issue_tasks.json\n",
+                PLANNING_ARTIFACT_REL: "{}",
+            },
+            "fleet-state": {".fleet/.pending_session": PENDING_SESSION_CONTENT},
+        },
+    )
+    (tmp_path / "runner").mkdir()
+    return repo
+
+
+def _run_persist(tmp_path: Path, repo: Path, date: str = "2026_06_20"):
+    script = extract_step_script(WORKFLOW_PATH, PERSIST_STEP)
+    return run_step(
+        script,
+        cwd=repo,
+        env={
+            "FLEET_PENDING_DATE": date,
+            "FLEET_APP_TOKEN": "",
+            "RUNNER_TEMP": str(tmp_path / "runner"),
+        },
+    )
+
+
+def _origin_show(tmp_path: Path, spec: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "--git-dir", str(tmp_path / "origin.git"), "show", spec],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _write_sessions(repo: Path, content: str = SESSIONS_CONTENT) -> None:
+    target = repo / SESSIONS_REL
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+
+
+def test_persist_sessions_pushes_mapping_to_fleet_state_only(tmp_path: Path) -> None:
+    repo = _persist_fixture(tmp_path)
+    _write_sessions(repo)
+
+    result = _run_persist(tmp_path, repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    persisted = _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}")
+    assert persisted.returncode == 0, persisted.stderr
+    assert persisted.stdout == SESSIONS_CONTENT
+    # Existing control-plane state is preserved and main is never written.
+    assert _origin_show(tmp_path, "fleet-state:.fleet/.pending_session").stdout == (
+        PENDING_SESSION_CONTENT
+    )
+    assert _origin_show(tmp_path, f"main:{SESSIONS_REL}").returncode != 0
+    current = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert current == "main"
+
+
+def test_persist_sessions_is_idempotent_on_rerun(tmp_path: Path) -> None:
+    repo = _persist_fixture(tmp_path)
+    _write_sessions(repo)
+    assert _run_persist(tmp_path, repo).returncode == 0
+    tip_before = _origin_show(tmp_path, "fleet-state").stdout.splitlines()[0]
+
+    _write_sessions(repo)
+    rerun = _run_persist(tmp_path, repo)
+
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert "already holds" in rerun.stdout
+    assert _origin_show(tmp_path, "fleet-state").stdout.splitlines()[0] == tip_before
+
+
+def test_persist_sessions_rebases_onto_advanced_fleet_state(tmp_path: Path) -> None:
+    """fleet-plan.yml may advance fleet-state concurrently; the step must build
+    on the freshly fetched tip instead of clobbering it."""
+    repo = _persist_fixture(tmp_path)
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "fleet-state", str(tmp_path / "origin.git"), str(other)],
+        check=True,
+        capture_output=True,
+    )
+    (other / ".fleet" / ".pending_session").write_text("999\nmain\n2026_06_21\n")
+    for args in (
+        ["add", "-f", ".fleet/.pending_session"],
+        ["-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "-m", "advance"],
+        ["push", "-q", "origin", "fleet-state"],
+    ):
+        subprocess.run(["git", *args], cwd=str(other), check=True, capture_output=True)
+    _write_sessions(repo)
+
+    result = _run_persist(tmp_path, repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}").stdout == SESSIONS_CONTENT
+    assert _origin_show(tmp_path, "fleet-state:.fleet/.pending_session").stdout == (
+        "999\nmain\n2026_06_21\n"
+    )
+
+
+def test_persist_sessions_noop_when_mapping_missing(tmp_path: Path) -> None:
+    repo = _persist_fixture(tmp_path)
+    tip_before = _origin_show(tmp_path, "fleet-state").stdout.splitlines()[0]
+
+    result = _run_persist(tmp_path, repo)
+
+    assert result.returncode == 0
+    assert "nothing to persist" in result.stdout
+    assert _origin_show(tmp_path, "fleet-state").stdout.splitlines()[0] == tip_before
+
+
+@pytest.mark.parametrize("bad_date", ["2026_06_20/../x", "2026-06-20", "2026_06_20\n"])
+def test_persist_sessions_rejects_invalid_date(tmp_path: Path, bad_date: str) -> None:
+    repo = _persist_fixture(tmp_path)
+    _write_sessions(repo)
+
+    result = _run_persist(tmp_path, repo, date=bad_date)
+
+    assert result.returncode == 1
+    assert "not YYYY_MM_DD" in result.stdout
+    assert _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}").returncode != 0
+
+
+def test_persist_sessions_rejects_malformed_mapping(tmp_path: Path) -> None:
+    repo = _persist_fixture(tmp_path)
+    _write_sessions(repo, content='{"not": "an array"}')
+
+    result = _run_persist(tmp_path, repo)
+
+    assert result.returncode == 1
+    assert "not a JSON array" in result.stdout
+    assert _origin_show(tmp_path, f"fleet-state:{SESSIONS_REL}").returncode != 0
+
+
+def test_persist_step_routes_inputs_through_env_and_pushes_with_terminator() -> None:
+    script = extract_step_script(WORKFLOW_PATH, PERSIST_STEP)
+    assert "${{" not in script
+    assert 'push origin -- HEAD:refs/heads/fleet-state' in script
+    assert "refs/heads/main" not in script

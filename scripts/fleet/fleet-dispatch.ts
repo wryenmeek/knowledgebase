@@ -517,7 +517,9 @@ ${buildPreMergeSanityPromptBlock([], { allowAdditional: true })}`;
     }
   }
 
-  // Write session mapping for fleet-merge.ts
+  // Write session mapping for fleet-merge.ts and archive-stale-sessions.ts.
+  // fleet-dispatch-after-merge.yml commits this file to the fleet-state
+  // branch (never main); readers use github/fleet-state.ts (issue #375).
   const sessionsPath = path.join(fleetDir, "sessions.json");
   await Bun.write(sessionsPath, JSON.stringify(sessionResults, null, 2));
   console.log("📝 Session mapping written to " + sessionsPath);
