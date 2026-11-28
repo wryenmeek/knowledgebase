@@ -100,3 +100,44 @@ def test_workflow_uses_continue_on_error_for_gate_step() -> None:
     assert "continue-on-error: true" in wf, (
         "Missing continue-on-error: true on the gate check step"
     )
+
+
+def _steps() -> list[dict]:
+    import yaml
+
+    data = yaml.safe_load(_workflow_text())
+    return data["jobs"]["check"]["steps"]
+
+
+def _step(name: str) -> dict:
+    matches = [s for s in _steps() if s.get("name") == name]
+    assert len(matches) == 1, f"Expected exactly one step named {name!r}"
+    return matches[0]
+
+
+def test_scope_check_writes_report_outside_checkout() -> None:
+    """The check step must emit its JSON report to $RUNNER_TEMP via env routing (#803)."""
+    step = _step("Run commit scope check")
+    assert step["env"]["SCOPE_REPORT"] == "${{ runner.temp }}/commit-scope-report.json"
+    assert '--output "$SCOPE_REPORT"' in step["run"]
+
+
+def test_summary_reports_reason_codes_from_report() -> None:
+    step = _step("Write job summary")
+    assert step["if"] == "always()"
+    assert step["env"]["SCOPE_REPORT"] == "${{ runner.temp }}/commit-scope-report.json"
+    assert ".reason_codes" in step["run"]
+
+
+def test_report_artifact_uploaded_always_with_retention() -> None:
+    """Report must be uploaded even on failure so FP audits outlive log expiry (#803)."""
+    steps = _steps()
+    upload = _step("Upload commit scope report")
+    assert upload["if"] == "always()"
+    assert re.fullmatch(r"actions/upload-artifact@[0-9a-f]{40}", upload["uses"]), (
+        "upload-artifact must be SHA-pinned"
+    )
+    assert upload["with"]["path"] == "${{ runner.temp }}/commit-scope-report.json"
+    assert upload["with"]["retention-days"] == 90
+    assert "${{ github.run_attempt }}" in upload["with"]["name"]
+    assert steps.index(upload) > steps.index(_step("Run commit scope check"))
