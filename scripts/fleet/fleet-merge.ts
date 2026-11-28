@@ -35,6 +35,7 @@ import {
   findRedispatchPullRequest,
   requireRedispatchAuthorLogin,
   resolveUpdateBranchFailure,
+  type MergePullRef,
 } from "./github/merge-runtime.js";
 import { inspectPullRequestChangedFiles } from "./github/pr-file-sanity.js";
 import { findFleetRepoRoot, resolveFleetDir } from "./github/fleet-paths.js";
@@ -323,9 +324,9 @@ export async function main(): Promise<void> {
   // Re-dispatch a task as a new Jules session against current main
   async function redispatchTask(
     task: Task,
-    oldPr: GitHubPR
+    oldPr: MergePullRef
   ): Promise<{
-    pr: GitHubPR;
+    pr: MergePullRef;
     sessionId: string;
   }> {
     // Close the conflicting PR
@@ -413,11 +414,13 @@ export async function main(): Promise<void> {
   }
 
   for (const task of analysis.tasks) {
-    let pr = prMap.get(task.id);
-    if (!pr) {
+    const initialPr = prMap.get(task.id);
+    if (!initialPr) {
       console.error(`❌ No PR found for task "${task.id}". Aborting.`);
       process.exit(1);
     }
+    // Explicit type keeps the narrowing inside the redispatch closure below.
+    let pr: MergePullRef = initialPr;
 
     let retryCount = 0;
     let merged = false;

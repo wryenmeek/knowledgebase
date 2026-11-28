@@ -36,6 +36,7 @@ import {
   CANONICALIZATION_VERSION,
   TAXONOMY_VERSION,
   memoryPathForPersona,
+  type ClosureCause,
   type EvidenceEnvelope,
   type Persona,
 } from "./types.ts";

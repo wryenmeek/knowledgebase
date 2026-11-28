@@ -88,10 +88,12 @@ function makeEnvelope(overrides: Partial<EvidenceEnvelope> = {}): EvidenceEnvelo
     base_repo_full_name: "wryenmeek/knowledgebase",
     head_repo_full_name: "wryenmeek/knowledgebase",
     event_ids: ["event-1"],
+    created_at: "2026-08-10T00:00:00.000Z",
     collected_at: "2026-08-10T00:00:00.000Z",
     as_of: "2026-08-10T00:00:00.000Z",
     taxonomy_version: TAXONOMY_VERSION,
     evidence_digest: DIGEST,
+    reverted: false,
     ...overrides,
   };
 }
@@ -146,7 +148,6 @@ describe("outcome states round-trip with required provenance", () => {
   test("a merged envelope must not carry a closure cause", () => {
     const envelope = makeEnvelope({
       outcome: "merged",
-      // @ts-expect-error -- deliberately invalid fixture for the negative case
       closure_cause: "unknown",
     });
     expect(isValidEvidenceEnvelope(envelope)).toBe(false);

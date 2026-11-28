@@ -42,10 +42,12 @@ function makeEnvelope(
     base_repo_full_name: REPO,
     head_repo_full_name: REPO,
     event_ids: outcome === "open" ? [] : ["event-1"],
+    created_at: AS_OF,
     collected_at: AS_OF,
     as_of: AS_OF,
     taxonomy_version: 1,
     evidence_digest: "d".repeat(64),
+    reverted: false,
     ...overrides,
   };
 }

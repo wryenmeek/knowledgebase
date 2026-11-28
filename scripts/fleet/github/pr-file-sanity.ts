@@ -4,7 +4,7 @@ export interface PullRequestFileSanityOptions {
   apiBase: string;
   headers: Record<string, string>;
   prNumber: number;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
 export interface PullRequestFileSanityResult {

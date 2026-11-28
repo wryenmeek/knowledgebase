@@ -6,7 +6,10 @@
     "analyze": "bun fleet-analyze.ts",
     "plan": "bun fleet-plan.ts",
     "dispatch": "bun fleet-dispatch.ts",
-    "merge": "bun fleet-merge.ts"
+    "merge": "bun fleet-merge.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p .",
+    "build:verify": "bun build --target bun fleet-analyze.ts fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-submit-prs.ts resolve-task-prompt.ts --outdir dist"
   },
   "dependencies": {
     "@google/jules-sdk": "^0.1.0",
@@ -14,6 +17,7 @@
     "find-up": "^7.0.0"
   },
   "devDependencies": {
-    "@types/bun": "^1.2.0"
+    "@types/bun": "^1.2.0",
+    "typescript": "5.9.3"
   }
 }
