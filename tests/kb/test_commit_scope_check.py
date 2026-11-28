@@ -390,3 +390,159 @@ def test_scribe_regression_both_gates_fire() -> None:
     assert c_passed is False, (
         f"Gate C should fail: Reverts: is mid-body, not last paragraph. errors={c_errors}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Structured JSON report (--output) for false-positive audits (#803)
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+
+from scripts.validation import check_commit_scope as ccs  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _run_main(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    *,
+    pr_number: str = "42",
+    title: str = "fix: tidy",
+    body: str = "",
+    files: list[dict[str, object]] | None = None,
+) -> int:
+    monkeypatch.setenv("PR_NUMBER", pr_number)
+    monkeypatch.setenv("PR_TITLE", title)
+    monkeypatch.setenv("PR_BODY", body)
+    monkeypatch.setattr(ccs, "_get_pr_files", lambda _n: list(files or []))
+    monkeypatch.setattr(ccs, "_get_last_commit_msg", lambda: "")
+    return ccs.main(argv)
+
+
+def test_report_records_both_gate_reason_codes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "report.json"
+    files = [{"filename": "wiki/a.md", "additions": 0, "deletions": 80}]
+    rc = _run_main(monkeypatch, ["--output", str(out)], files=files)
+
+    assert rc == 1
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["surface"] == ccs.SURFACE
+    assert report["status"] == "fail"
+    assert report["pr_number"] == "42"
+    assert report["reason_codes"] == [
+        ccs.REASON_GATE_B_UNACKNOWLEDGED,
+        ccs.REASON_GATE_C_NET_DELETION,
+    ]
+    assert report["gates"]["B"]["passed"] is False
+    assert report["gates"]["B"]["uncovered_surfaces"] == ["wiki/"]
+    assert report["gates"]["C"]["net_deletions"] == 80
+    assert report["diff"] == {"files": 1, "insertions": 0, "deletions": 80}
+
+
+def test_report_on_pass_has_no_reason_codes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "report.json"
+    files = [{"filename": "scripts/x.py", "additions": 3, "deletions": 1}]
+    rc = _run_main(monkeypatch, ["--output", str(out)], files=files)
+
+    assert rc == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["status"] == "pass"
+    assert report["reason_codes"] == []
+    assert report["gates"]["B"]["passed"] is True
+    assert report["gates"]["C"]["passed"] is True
+
+
+def test_report_flags_pr_files_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An empty file list passes both gates trivially; flag it for audits."""
+    out = tmp_path / "report.json"
+    rc = _run_main(monkeypatch, ["--output", str(out)], files=[])
+
+    assert rc == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["warnings"] == [ccs.WARNING_PR_FILES_EMPTY]
+
+
+def test_report_records_missing_pr_number(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "report.json"
+    rc = _run_main(monkeypatch, ["--output", str(out)], pr_number="")
+
+    assert rc == 1
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["status"] == "fail"
+    assert report["reason_codes"] == [ccs.REASON_MISSING_PR_NUMBER]
+
+
+@pytest.mark.parametrize(
+    "rel", ["wiki/commit-scope-report.json", "commit-scope-report.json"]
+)
+def test_output_inside_repository_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    target = REPO_ROOT / rel
+    assert not target.exists()
+    rc = _run_main(monkeypatch, ["--output", str(target)])
+
+    assert rc == 1
+    assert not target.exists()
+
+
+def test_output_symlink_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real = tmp_path / "real.json"
+    real.write_text("{}", encoding="utf-8")
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+
+    rc = _run_main(monkeypatch, ["--output", str(link)])
+
+    assert rc == 1
+    assert real.read_text(encoding="utf-8") == "{}"
+
+
+def test_output_through_symlinked_parent_into_repo_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    link_dir = tmp_path / "repo-link"
+    link_dir.symlink_to(REPO_ROOT, target_is_directory=True)
+    target = REPO_ROOT / "commit-scope-report-via-link.json"
+    assert not target.exists()
+
+    rc = _run_main(monkeypatch, ["--output", str(link_dir / target.name)])
+
+    assert rc == 1
+    assert not target.exists()
+
+
+def test_relative_in_repo_output_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(REPO_ROOT)
+    target = REPO_ROOT / "wiki" / "x.json"
+    assert not target.exists()
+
+    rc = _run_main(monkeypatch, ["--output", "wiki/x.json"])
+
+    assert rc == 1
+    assert not target.exists()
+
+
+def test_output_with_missing_parent_dir_fails_even_when_gates_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "missing-dir" / "report.json"
+    files = [{"filename": "scripts/x.py", "additions": 3, "deletions": 1}]
+
+    rc = _run_main(monkeypatch, ["--output", str(out)], files=files)
+
+    assert rc == 1
+    assert not out.exists()

@@ -11,10 +11,17 @@ Gate C — deletion-ratio guard
     body.
 
 Both gates run independently; either failing blocks merge.
+
+Structured report
+    ``--output PATH`` writes a JSON report (status, reason codes, per-gate
+    detail) for false-positive audits after CI logs expire. The path must
+    resolve outside the repository working tree (e.g. ``$RUNNER_TEMP``) and
+    must not be a symlink; this surface never writes governed repo paths.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -30,6 +37,13 @@ from scripts._redaction import redact_stderr
 from scripts.kb.contracts import SENSITIVE_PATHS
 
 SURFACE = "scripts/validation/check_commit_scope.py"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+REPORT_SCHEMA_VERSION = 1
+REASON_GATE_B_UNACKNOWLEDGED = "gate_b_sensitive_path_unacknowledged"
+REASON_GATE_C_NET_DELETION = "gate_c_net_deletion_exceeded"
+REASON_MISSING_PR_NUMBER = "missing_pr_number"
+WARNING_PR_FILES_EMPTY = "pr_files_empty"
 
 # ---------------------------------------------------------------------------
 # Gate B — sensitive-paths acknowledgement
@@ -98,19 +112,12 @@ def _present_tokens(text: str) -> frozenset[str]:
     return frozenset(m.lower() for m in _GATE_B_TOKEN_RE.findall(text))
 
 
-def check_gate_b(
+def _uncovered_surfaces(
     pr_title: str,
     pr_body: str,
     changed_paths: Sequence[str],
-) -> tuple[bool, list[str]]:
-    """Gate B: sensitive-paths acknowledgement check.
-
-    Returns ``(passed, error_messages)``.
-
-    Passes when every sensitive surface touched by the diff is named — via a
-    word-boundary token match — in the PR title or the first line of the PR
-    body.
-    """
+) -> list[str]:
+    """Return sorted sensitive surfaces touched but not named in title/body line 1."""
     body_first_line = ""
     if pr_body:
         nl_pos = pr_body.find("\n")
@@ -129,14 +136,30 @@ def check_gate_b(
         covering = _PATH_TO_TOKENS.get(surface, ())
         if not any(tok.lower() in tokens for tok in covering):
             uncovered.add(surface)
+    return sorted(uncovered)
 
+
+def check_gate_b(
+    pr_title: str,
+    pr_body: str,
+    changed_paths: Sequence[str],
+) -> tuple[bool, list[str]]:
+    """Gate B: sensitive-paths acknowledgement check.
+
+    Returns ``(passed, error_messages)``.
+
+    Passes when every sensitive surface touched by the diff is named — via a
+    word-boundary token match — in the PR title or the first line of the PR
+    body.
+    """
+    uncovered = _uncovered_surfaces(pr_title, pr_body, changed_paths)
     if not uncovered:
         return True, []
 
     needed_tokens = sorted(
         {tok for surf in uncovered for tok in _PATH_TO_TOKENS.get(surf, ())}
     )
-    surfaces_str = ", ".join(f"'{s}'" for s in sorted(uncovered))
+    surfaces_str = ", ".join(f"'{s}'" for s in uncovered)
     return False, [
         f"Gate B failed: PR touches sensitive path(s) {surfaces_str} but neither "
         f"the PR title nor the PR body's first line contains a word-boundary token "
@@ -331,13 +354,72 @@ def _get_last_commit_msg() -> str:
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
+def _resolve_output_path(raw: str) -> Path:
+    """Validate the ``--output`` report path; raise ``ValueError`` if unsafe.
+
+    The report is a transient CI artifact: it must live outside the repository
+    working tree (so no governed path can be written) and must not be a symlink.
+
+    Defence in depth only: ``pull_request`` runs execute the PR's own copy of
+    this script, so a malicious PR could simply remove this guard. It protects
+    against accidental misuse by honest callers, not against a hostile diff.
+    """
+    candidate = Path(raw)
+    if candidate.is_symlink():
+        raise ValueError(f"--output must not be a symlink: {raw}")
+    resolved = candidate.resolve()
+    if resolved.is_relative_to(REPO_ROOT):
+        raise ValueError(
+            f"--output must resolve outside the repository (e.g. $RUNNER_TEMP): {raw}"
+        )
+    return resolved
+
+
+def _write_report(path: Path, report: dict[str, object]) -> bool:
+    try:
+        path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"::error::Could not write commit-scope report to {path}: {exc}")
+        return False
+    return True
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--output",
+        help="Write a JSON report of gate results and reason codes to this path "
+        "(must be outside the repository, e.g. $RUNNER_TEMP/commit-scope-report.json).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    output_path: Path | None = None
+    if args.output:
+        try:
+            output_path = _resolve_output_path(args.output)
+        except ValueError as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            return 1
+
     pr_number = os.environ.get("PR_NUMBER", "").strip()
     pr_title = os.environ.get("PR_TITLE", "").strip()
     pr_body = os.environ.get("PR_BODY", "")
 
+    report: dict[str, object] = {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "surface": SURFACE,
+        "pr_number": pr_number,
+        "warnings": [],
+    }
+
     if not pr_number:
         print("::error::PR_NUMBER environment variable is required.", file=sys.stderr)
+        report.update(status="fail", reason_codes=[REASON_MISSING_PR_NUMBER])
+        if output_path is not None:
+            _write_report(output_path, report)
         return 1
 
     files = _get_pr_files(pr_number)
@@ -348,6 +430,33 @@ def main() -> int:
 
     b_passed, b_errors = check_gate_b(pr_title, pr_body, changed_paths)
     c_passed, c_errors = check_gate_c(insertions, deletions, pr_body, last_commit)
+
+    reason_codes: list[str] = []
+    if not b_passed:
+        reason_codes.append(REASON_GATE_B_UNACKNOWLEDGED)
+    if not c_passed:
+        reason_codes.append(REASON_GATE_C_NET_DELETION)
+
+    report.update(
+        status="fail" if reason_codes else "pass",
+        reason_codes=reason_codes,
+        warnings=[] if files else [WARNING_PR_FILES_EMPTY],
+        diff={"files": len(files), "insertions": insertions, "deletions": deletions},
+        gates={
+            "B": {
+                "passed": b_passed,
+                "uncovered_surfaces": _uncovered_surfaces(pr_title, pr_body, changed_paths),
+                "messages": b_errors,
+            },
+            "C": {
+                "passed": c_passed,
+                "net_deletions": deletions - insertions,
+                "threshold": GATE_C_NET_DELETION_THRESHOLD,
+                "messages": c_errors,
+            },
+        },
+    )
+    report_ok = output_path is None or _write_report(output_path, report)
 
     all_errors = b_errors + c_errors
     if all_errors:
@@ -365,6 +474,8 @@ def main() -> int:
         )
         return 1
 
+    if not report_ok:
+        return 1
     print(f"{SURFACE}: gates B and C both passed.")
     return 0
 
