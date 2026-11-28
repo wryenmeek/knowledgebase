@@ -359,6 +359,10 @@ def _resolve_output_path(raw: str) -> Path:
 
     The report is a transient CI artifact: it must live outside the repository
     working tree (so no governed path can be written) and must not be a symlink.
+
+    Defence in depth only: ``pull_request`` runs execute the PR's own copy of
+    this script, so a malicious PR could simply remove this guard. It protects
+    against accidental misuse by honest callers, not against a hostile diff.
     """
     candidate = Path(raw)
     if candidate.is_symlink():

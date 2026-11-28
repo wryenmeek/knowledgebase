@@ -507,3 +507,42 @@ def test_output_symlink_is_rejected(
 
     assert rc == 1
     assert real.read_text(encoding="utf-8") == "{}"
+
+
+def test_output_through_symlinked_parent_into_repo_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    link_dir = tmp_path / "repo-link"
+    link_dir.symlink_to(REPO_ROOT, target_is_directory=True)
+    target = REPO_ROOT / "commit-scope-report-via-link.json"
+    assert not target.exists()
+
+    rc = _run_main(monkeypatch, ["--output", str(link_dir / target.name)])
+
+    assert rc == 1
+    assert not target.exists()
+
+
+def test_relative_in_repo_output_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(REPO_ROOT)
+    target = REPO_ROOT / "wiki" / "x.json"
+    assert not target.exists()
+
+    rc = _run_main(monkeypatch, ["--output", "wiki/x.json"])
+
+    assert rc == 1
+    assert not target.exists()
+
+
+def test_output_with_missing_parent_dir_fails_even_when_gates_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "missing-dir" / "report.json"
+    files = [{"filename": "scripts/x.py", "additions": 3, "deletions": 1}]
+
+    rc = _run_main(monkeypatch, ["--output", str(out)], files=files)
+
+    assert rc == 1
+    assert not out.exists()
