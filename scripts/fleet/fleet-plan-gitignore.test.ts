@@ -33,6 +33,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
+import { hermeticEnv } from "./test-helpers/hermetic-env";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 
@@ -56,6 +57,7 @@ function isIgnored(relPath: string): boolean {
   const result = Bun.spawnSync({
     cmd: ["git", "check-ignore", relPath],
     cwd: REPO_ROOT,
+    env: hermeticEnv(),
     stdout: "pipe",
     stderr: "pipe",
   });
