@@ -14,7 +14,9 @@ Mirrors test_fleet_merge_workflow.py::FleetDispatchInjectionGuard pattern.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -252,3 +254,35 @@ def test_scheduled_runs_resolve_to_dry_run(workflow: dict) -> None:
     env_expr = str(workflow["jobs"]["sweep"]["environment"])
     assert "github.event_name != 'workflow_dispatch' || inputs.dry_run" in input_expr
     assert "github.event_name == 'workflow_dispatch' && !inputs.dry_run" in env_expr
+
+
+@pytest.mark.parametrize(
+    "input_dry_run,expected_flag",
+    [
+        ("false", "--no-dry-run"),
+        ("true", "--dry-run"),
+        ("False", "--dry-run"),
+        ("FALSE", "--dry-run"),
+        ("", "--dry-run"),
+        (" false", "--dry-run"),
+        ("false ", "--dry-run"),
+        ("0", "--dry-run"),
+    ],
+)
+def test_sweep_step_selects_no_dry_run_only_for_exact_false(
+    workflow: dict, input_dry_run: str, expected_flag: str
+) -> None:
+    """The run: block selects --no-dry-run only when INPUT_DRY_RUN is exactly "false"."""
+    steps = workflow["jobs"]["sweep"]["steps"]
+    script = next(s for s in steps if s.get("id") == "sweep")["run"]
+    stub = 'python() { printf "%s\\n" "$@"; }\n'
+    result = subprocess.run(
+        ["bash", "-c", stub + script],
+        env={"PATH": os.environ.get("PATH", ""), "INPUT_DRY_RUN": input_dry_run},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    flags = [a for a in result.stdout.split() if a in ("--dry-run", "--no-dry-run")]
+    assert flags == [expected_flag]

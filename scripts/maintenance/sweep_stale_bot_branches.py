@@ -13,6 +13,11 @@ double-quoted shell variable).  That path is gated by the
 ``sweep-real-delete-approval`` GitHub Environment and will not be enabled
 until issue wryenmeek/knowledgebase#351 creates that environment.
 
+Defence in depth (#797): under GitHub Actions (``GITHUB_ACTIONS=true``)
+real-delete is refused unless ``GITHUB_EVENT_NAME == "workflow_dispatch"``,
+so a workflow expression error cannot turn a scheduled run into deletes.
+Local (non-Actions) runs keep their behaviour.
+
 Usage (from repo root):
     python -m scripts.maintenance.sweep_stale_bot_branches \\
         [--stale-days 14] [--dry-run | --no-dry-run] [--output-summary PATH]
@@ -21,12 +26,13 @@ Usage (from repo root):
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import NamedTuple, Sequence
+from typing import Mapping, NamedTuple, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -47,6 +53,9 @@ BRANCH_INCLUDE_REGEX = re.compile(r"^(jules/|google-labs-jules/|copilot/)")
 BRANCH_EXCLUDE_BLOCKLIST: frozenset[str] = frozenset(
     {"main", "fleet-state", "gh-pages"}
 )
+
+#: Reason code emitted when real-delete is refused outside workflow_dispatch.
+REASON_REAL_DELETE_REQUIRES_DISPATCH = "real_delete_requires_workflow_dispatch"
 
 #: Default staleness threshold in days.
 STALE_THRESHOLD_DAYS: int = 14
@@ -244,12 +253,38 @@ def build_branch_info_list(
     return result
 
 
+def real_delete_refusal_reason(environ: Mapping[str, str] | None = None) -> str | None:
+    """Return a reason code if real-delete must be refused, else None.
+
+    Under GitHub Actions only ``workflow_dispatch`` may real-delete; scheduled
+    or any other event is refused (#797).  Outside Actions the guard is off.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("GITHUB_ACTIONS") != "true":
+        return None
+    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        return None
+    return REASON_REAL_DELETE_REQUIRES_DISPATCH
+
+
 def run_sweep(
     dry_run: bool = True,
     stale_threshold_days: int = STALE_THRESHOLD_DAYS,
     output_summary_path: str | None = None,
 ) -> int:
     """Run the sweep.  Returns an exit code (0 = success, 1 = error)."""
+    if not dry_run:
+        reason = real_delete_refusal_reason()
+        if reason is not None:
+            event = os.environ.get("GITHUB_EVENT_NAME") or "<unset>"
+            print(
+                f"[{SURFACE}] ERROR {reason}: real-delete refused for "
+                f"GITHUB_EVENT_NAME={event!r}; only workflow_dispatch may run "
+                "--no-dry-run under GitHub Actions.",
+                file=sys.stderr,
+            )
+            return 1
+
     branch_infos = build_branch_info_list(stale_threshold_days)
     to_sweep = [b for b in branch_infos if is_stale(b, stale_threshold_days)]
 
@@ -305,8 +340,6 @@ def _print_dry_run_summary(
     print(summary)
 
     # Write to GitHub step summary if GITHUB_STEP_SUMMARY is set
-    import os
-
     step_summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary_path:
         Path(step_summary_path).write_text(summary + "\n", encoding="utf-8")
