@@ -194,7 +194,10 @@ bun run jules-account-probe.ts
 
 Surfaces source/session/quota state for the Jules account. Outputs a structured
 JSON envelope with: registered sources, active/inProgress session counts per
-source, ages of `inProgress` sessions, and account totals. No side effects.
+source, ages of `inProgress` sessions, account totals, a `repoScoped` summary for
+`sources/github/wryenmeek/knowledgebase`, and `scan` metadata. The session scan
+is bounded (newest 500 sessions or 120 s, whichever comes first); when
+`scan.truncated` is `true`, totals are lower bounds (#799). No side effects.
 
 Requires `JULES_API_KEY`. Also available as a GitHub Actions workflow:
 **Actions → Jules Account Probe**.

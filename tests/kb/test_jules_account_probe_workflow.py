@@ -12,6 +12,10 @@ safe to merge (Issue #349):
    (narrowest scope that GitHub Actions supports for issue comment writes).
 5. `JULES_API_KEY` is step-scoped — NOT declared in `jobs.probe.env` or
    workflow-level `env`.
+6. The notify step treats only `needs.probe.result == 'success'` as healthy;
+   `cancelled` (job-level timeout), `timed_out`, `skipped`, and `failure`
+   never post "✅ Recovered" (Issue #799). Exercised by running the step's
+   shell script against a stubbed `gh`.
 
 Follows the per-workflow contract test pattern established by
 `tests/kb/test_jules_archive_stale_workflow.py`.
@@ -19,6 +23,8 @@ Follows the per-workflow contract test pattern established by
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -223,3 +229,90 @@ def test_recovery_comment_uses_prefix(workflow_text: str) -> None:
     assert "✅ Recovered" in workflow_text, (
         "The recovery comment in the `notify` step must start with `✅ Recovered`."
     )
+
+
+# ---------------------------------------------------------------------------
+# Notify-step behaviour (#799): only `success` may post "✅ Recovered"
+# ---------------------------------------------------------------------------
+
+_GH_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+case "$1 $2" in
+  "issue list")
+    if [[ "$args" == *"length"* ]]; then echo 1; else echo 368; fi
+    ;;
+  "issue view")
+    if [[ "$args" == *"if length > 0"* ]]; then
+      printf '%s\\n' "$LAST_COMMENT"
+    else
+      echo "2|2026-11-27T00:00:00Z"
+    fi
+    ;;
+  "issue comment")
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--body" ]; then printf '%s\\n---END---\\n' "$2" >> "$GH_COMMENT_LOG"; fi
+      shift
+    done
+    ;;
+  *) echo "unexpected gh call: $args" >&2; exit 2 ;;
+esac
+"""
+
+
+def _notify_script(notify_job: dict) -> str:
+    steps = [s for s in notify_job.get("steps", []) if s.get("name") == "Update tracking issue"]
+    assert len(steps) == 1, "expected exactly one `Update tracking issue` step"
+    return steps[0]["run"]
+
+
+def _run_notify(notify_job: dict, tmp_path: Path, probe_result: str, last_comment: str) -> list[str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(_GH_STUB, encoding="utf-8")
+    gh.chmod(0o755)
+    log = tmp_path / "comments.log"
+    script = tmp_path / "notify.sh"
+    script.write_text(_notify_script(notify_job), encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "GH_TOKEN": "dummy",
+        "PROBE_RESULT": probe_result,
+        "RUN_URL": "https://github.com/o/r/actions/runs/1",
+        "REPO": "o/r",
+        "LAST_COMMENT": last_comment,
+        "GH_COMMENT_LOG": str(log),
+    }
+    proc = subprocess.run(
+        ["bash", "-e", str(script)], env=env, capture_output=True, text=True, timeout=30
+    )
+    assert proc.returncode == 0, proc.stderr
+    if not log.exists():
+        return []
+    return [c.strip() for c in log.read_text(encoding="utf-8").split("---END---") if c.strip()]
+
+
+@pytest.mark.parametrize("probe_result", ["cancelled", "timed_out", "skipped", "failure"])
+def test_non_success_result_never_posts_recovered(
+    notify_job: dict, tmp_path: Path, probe_result: str
+) -> None:
+    comments = _run_notify(notify_job, tmp_path, probe_result, "❌ Probe failed at earlier")
+    assert len(comments) == 1, comments
+    assert comments[0].startswith("❌ Probe failed"), comments[0]
+    assert "✅ Recovered" not in comments[0]
+
+
+def test_cancelled_result_is_labelled_inconclusive(notify_job: dict, tmp_path: Path) -> None:
+    comments = _run_notify(notify_job, tmp_path, "cancelled", "")
+    assert "probe-cancelled-or-timed-out" in comments[0]
+
+
+def test_success_after_failure_posts_recovered(notify_job: dict, tmp_path: Path) -> None:
+    comments = _run_notify(notify_job, tmp_path, "success", "❌ Probe failed at earlier")
+    assert len(comments) == 1, comments
+    assert comments[0].startswith("✅ Recovered"), comments[0]
+
+
+def test_success_without_prior_failure_posts_nothing(notify_job: dict, tmp_path: Path) -> None:
+    assert _run_notify(notify_job, tmp_path, "success", "✅ Recovered at earlier") == []

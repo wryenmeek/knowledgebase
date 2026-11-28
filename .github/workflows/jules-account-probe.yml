@@ -117,7 +117,25 @@ jobs:
             --json number \
             --jq '.[0].number')
 
-          if [ "${PROBE_RESULT}" = "failure" ] || [ "${PROBE_RESULT}" = "timed_out" ]; then
+          # Only an explicit `success` is healthy. `cancelled` (the result of a
+          # job-level timeout-minutes hit), `skipped`, `timed_out`, and any
+          # unknown value are unhealthy and must never trigger "Recovered" (#799).
+          if [ "${PROBE_RESULT}" != "success" ]; then
+            case "${PROBE_RESULT}" in
+              failure)
+                ERROR_CLASS="probe-exit-nonzero"
+                SUMMARY="Jules account probe exited non-zero; check workflow run logs for details"
+                ;;
+              cancelled|timed_out)
+                ERROR_CLASS="probe-cancelled-or-timed-out"
+                SUMMARY="Jules account probe was cancelled or hit the job timeout; result is inconclusive"
+                ;;
+              *)
+                ERROR_CLASS="probe-result-not-success"
+                SUMMARY="Jules account probe did not report success; check workflow run logs for details"
+                ;;
+            esac
+
             # Post sanitized failure comment.
             # SECURITY: Only the four allowlisted fields are included.
             # Raw error messages, session IDs, and source-context identifiers
@@ -126,8 +144,8 @@ jobs:
 
           | Field | Value |
           |---|---|
-          | Error class | \`probe-exit-nonzero\` |
-          | Summary | Jules account probe exited non-zero; check workflow run logs for details |
+          | Error class | \`${ERROR_CLASS}\` |
+          | Summary | ${SUMMARY} |
           | Run | ${RUN_URL} |"
 
             gh issue comment "${ISSUE_NUMBER}" \
@@ -137,7 +155,7 @@ jobs:
             echo "::warning title=Probe failed::Jules account probe failed at ${PROBED_AT}. See tracking issue #${ISSUE_NUMBER}."
 
           else
-            # Probe succeeded — check if the last comment is a failure (recovery path).
+            # Probe result is exactly `success` — check if the last comment is a failure (recovery path).
             LAST_COMMENT_BODY=$(gh issue view "${ISSUE_NUMBER}" \
               --repo "${REPO}" \
               --json comments \
