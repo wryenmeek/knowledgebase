@@ -53,9 +53,8 @@ import {
   readFleetSessions,
   type GitRunner,
 } from "./github/fleet-state.js";
+import { CURRENT_REPO_SOURCE } from "./github/repo-source.js";
 
-/** Canonical source identifier for this repository. */
-export const CURRENT_REPO_SOURCE = "sources/github/wryenmeek/knowledgebase";
 
 export interface ArchiveCliArgs {
   /** Session state to filter on. Default: "inProgress". */

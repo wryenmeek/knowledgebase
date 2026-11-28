@@ -19,9 +19,7 @@ import {
   MUTATION_EXECUTION_CONTRACT,
   type SanitizedErrorEnvelope,
 } from "./github/mutation-diagnostics.ts";
-import {
-  CURRENT_REPO_SOURCE,
-} from "./archive-stale-sessions.ts";
+import { CURRENT_REPO_SOURCE } from "./github/repo-source.ts";
 import {
   extractIssueNumberFromBranch,
   handleFatalError,

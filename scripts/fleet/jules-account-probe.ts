@@ -27,7 +27,7 @@
 
 import { jules } from "@google/jules-sdk";
 import type { JulesClient, SessionResource } from "@google/jules-sdk";
-import { CURRENT_REPO_SOURCE } from "./archive-stale-sessions.js";
+import { CURRENT_REPO_SOURCE } from "./github/repo-source.js";
 import { assertFleetEnvironment } from "./env.js";
 
 /**

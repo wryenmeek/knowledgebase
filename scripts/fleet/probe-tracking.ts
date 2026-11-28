@@ -26,7 +26,7 @@
  */
 
 // Import canonical constant — do not redefine; AGENTS.md §Constants.
-import { CURRENT_REPO_SOURCE } from "./archive-stale-sessions.js";
+import { CURRENT_REPO_SOURCE } from "./github/repo-source.js";
 export { CURRENT_REPO_SOURCE };
 
 /** Prefix used for all failure comments posted to the tracking issue. */

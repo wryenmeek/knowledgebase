@@ -21,9 +21,9 @@ import {
   buildSessionIssueIndexFromFleet,
   issueResolverFromIndex,
   parseCliArgs,
-  CURRENT_REPO_SOURCE,
   type ArchiveCliArgs,
 } from "./archive-stale-sessions.ts";
+import { CURRENT_REPO_SOURCE } from "./github/repo-source.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
