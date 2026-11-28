@@ -118,6 +118,9 @@ title or body first line to name the surface.
 | `spec` | `raw/processed/SPEC.md` |
 | `workflows` | `.github/workflows/` |
 | `pre-commit` | `.pre-commit-config.yaml` |
+| `actions` | `.github/actions/` |
+| `jules` | `.jules/bolt.md`, `.jules/sentinel.md` |
+| `fleet` or `deps` | `scripts/fleet/package.json`, `scripts/fleet/bun.lock` |
 
 **Example:** A PR touching `wiki/` needs the word `wiki` (as a whole word) in
 its title or body first line.

@@ -282,6 +282,9 @@ part of that transition (tracked in Issue #364 CODEOWNERS evaluation).
 paths. They were added to `scripts/kb/contracts.py::SENSITIVE_PATHS`,
 `.github/CODEOWNERS`, and the `sensitive paths` glossary entry in `CONTEXT.md`.
 Commit-scope-check gate B accepts the `fleet` or `deps` token for these paths.
+The same change maps `.github/actions/` (added by the first Amendment) to the
+`actions` token. Before this, gate B had no acknowledgement token for that path,
+so any PR touching it could never pass.
 
 ### Why
 

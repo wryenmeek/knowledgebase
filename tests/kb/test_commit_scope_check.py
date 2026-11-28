@@ -141,6 +141,8 @@ def test_gate_b(
         ("fleet: pin jules sdk", ["scripts/fleet/package.json"], True),
         ("fix: routine cleanup", ["scripts/fleet/package.json"], False),
         ("fix: routine cleanup", ["scripts/fleet/bun.lock"], False),
+        ("ci(actions): harden token composite", [".github/actions/x/action.yml"], True),
+        ("fix: routine cleanup", [".github/actions/x/action.yml"], False),
         # ``Wikipedia`` must NOT match ``wiki`` (word-boundary enforcement).
         ("Wikipedia article", ["wiki/page.md"], False),
         # ``Adrian`` must NOT match ``adr`` (word-boundary enforcement).
@@ -176,6 +178,7 @@ def test_gate_b_token_set_is_pinned() -> None:
         "jules",
         "fleet",
         "deps",
+        "actions",
     })
     assert GATE_B_TOKENS == expected, (
         f"GATE_B_TOKENS drifted from spec. "
@@ -209,6 +212,19 @@ def test_gate_b_flags_fleet_dependency_files(path: str) -> None:
     passed, errors = check_gate_b("fix: routine cleanup", "", [path])
     assert passed is False
     assert any("fleet" in e and "deps" in e for e in errors), errors
+
+
+def test_every_sensitive_path_has_gate_b_tokens() -> None:
+    """Every SENSITIVE_PATHS entry must be acknowledgeable via gate B tokens."""
+    from scripts.kb.contracts import SENSITIVE_PATHS  # noqa: PLC0415
+    from scripts.validation.check_commit_scope import (  # noqa: PLC0415
+        _PATH_TO_TOKENS,
+    )
+
+    unmapped = [p for p in SENSITIVE_PATHS if not _PATH_TO_TOKENS.get(p)]
+    assert not unmapped, f"SENSITIVE_PATHS without gate B tokens: {unmapped}"
+    for path, tokens in _PATH_TO_TOKENS.items():
+        assert set(tokens) <= GATE_B_TOKENS, (path, tokens)
 
 
 # ---------------------------------------------------------------------------
