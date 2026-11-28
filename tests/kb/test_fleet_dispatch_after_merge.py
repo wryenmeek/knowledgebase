@@ -14,9 +14,8 @@ Contracts enforced here:
   on manual imports or replays
 - Injection guards inherited from the pre-split Phase 2a contract:
   pending_date routed via env var, git pull uses -- refspec terminator
-- Bun version pin (in companion TestBunVersionPin class in
-  test_fleet_merge_workflow.py — that file's BUN_WORKFLOW_PATHS list now
-  references this workflow)
+- Bun version source + frozen lockfile (in the repo-wide
+  test_fleet_bun_install_contract.py, which scans every workflow)
 """
 
 from __future__ import annotations

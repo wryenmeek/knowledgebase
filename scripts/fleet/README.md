@@ -13,10 +13,14 @@ See ADR-019 for the full architectural rationale.
 ## Install
 
 ```bash
-bun install
+bun install --frozen-lockfile
 ```
 
-Do not use `npm install`. This project requires Bun.
+Do not use `npm install`. This project requires Bun. The Bun version is pinned
+once, in the `packageManager` field of `package.json`; CI reads it through
+`oven-sh/setup-bun`'s `bun-version-file` input. CI always installs with
+`--frozen-lockfile`, so commit `bun.lock` changes together with dependency
+changes (run plain `bun install` locally to update the lockfile).
 
 ## Environment variables
 
