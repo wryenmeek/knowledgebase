@@ -7,6 +7,8 @@ Covers:
 - No-open-PR filter: a stale branch WITH an open PR is NOT swept.
 - Exclude-blocklist defense-in-depth: even when a broadened regex erroneously
   matches 'main', the post-filter blocklist still rejects it.
+- Real-delete event guard (#797): --no-dry-run refused under GitHub Actions
+  unless GITHUB_EVENT_NAME is workflow_dispatch; local runs unchanged.
 
 All tests use pytest (ADR-029 — NOT unittest.TestCase).
 """
@@ -15,9 +17,11 @@ from __future__ import annotations
 
 import pytest
 
+from scripts.maintenance import sweep_stale_bot_branches as sweep
 from scripts.maintenance.sweep_stale_bot_branches import (
     BRANCH_EXCLUDE_BLOCKLIST,
     BRANCH_INCLUDE_REGEX,
+    REASON_REAL_DELETE_REQUIRES_DISPATCH,
     BranchInfo,
     branch_in_exclude_blocklist,
     branch_matches_include,
@@ -228,3 +232,71 @@ def test_include_regex_requires_trailing_slash() -> None:
         assert not branch_matches_include(bare), (
             f"Bare prefix '{bare}' (no trailing slash) must not match include regex"
         )
+
+
+# ---------------------------------------------------------------------------
+# Real-delete event guard (#797): defence in depth behind the workflow gate
+# ---------------------------------------------------------------------------
+
+
+def _forbid_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fail(*_a, **_k):
+        raise AssertionError("git/gh must not run when real-delete is refused")
+
+    monkeypatch.setattr(sweep, "build_branch_info_list", _fail)
+    monkeypatch.setattr(sweep, "delete_branch", _fail)
+
+
+@pytest.mark.parametrize("event", ["schedule", "push", "pull_request", "", None])
+def test_no_dry_run_refused_outside_workflow_dispatch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], event: str | None
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    if event is None:
+        monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    _forbid_git(monkeypatch)
+
+    assert sweep.main(["--no-dry-run"]) != 0
+    assert REASON_REAL_DELETE_REQUIRES_DISPATCH in capsys.readouterr().err
+
+
+def test_no_dry_run_allowed_under_workflow_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    stale = BranchInfo(name="jules/old", commit_age_days=30, has_open_pr=False)
+    monkeypatch.setattr(sweep, "build_branch_info_list", lambda _d: [stale])
+    deleted: list[str] = []
+    monkeypatch.setattr(sweep, "delete_branch", lambda name: deleted.append(name) or True)
+
+    assert sweep.main(["--no-dry-run"]) == 0
+    assert deleted == ["jules/old"]
+
+
+@pytest.mark.parametrize("actions", [None, "false", ""])
+def test_no_dry_run_local_run_keeps_behaviour(
+    monkeypatch: pytest.MonkeyPatch, actions: str | None
+) -> None:
+    if actions is None:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_ACTIONS", actions)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    stale = BranchInfo(name="copilot/old", commit_age_days=30, has_open_pr=False)
+    monkeypatch.setattr(sweep, "build_branch_info_list", lambda _d: [stale])
+    deleted: list[str] = []
+    monkeypatch.setattr(sweep, "delete_branch", lambda name: deleted.append(name) or True)
+
+    assert sweep.main(["--no-dry-run"]) == 0
+    assert deleted == ["copilot/old"]
+
+
+def test_dry_run_unaffected_by_event_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(sweep, "build_branch_info_list", lambda _d: [])
+    monkeypatch.setattr(sweep, "delete_branch", lambda _n: pytest.fail("dry-run deleted"))
+
+    assert sweep.main(["--dry-run"]) == 0

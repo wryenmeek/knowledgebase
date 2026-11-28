@@ -322,7 +322,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
         "Read-only / prerequisite paths": ("git for-each-ref", "refs/remotes/origin/", "gh pr list", "--head"),
         "Lock requirements": ("None", "sweep-real-delete-approval", "GitHub Environment"),
         "Artifact / schema owners": (".github/workflows/sweep-stale-bot-branches.yml",),
-        "Hard-fail behavior": ("for-each-ref", "fail-safe", "open PR", "governed-repo write attempt", "fail closed"),
+        "Hard-fail behavior": ("for-each-ref", "fail-safe", "open PR", "required reviewers", "workflow_dispatch", "real_delete_requires_workflow_dispatch", "governed-repo write attempt", "fail closed"),
     },
     ".github/skills/log-intake-rejection/logic/**": {
         "Runtime mode": ("blocking-only",),
