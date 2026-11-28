@@ -55,7 +55,6 @@ import {
 } from "./github/fleet-state.js";
 import { CURRENT_REPO_SOURCE } from "./github/repo-source.js";
 
-
 export interface ArchiveCliArgs {
   /** Session state to filter on. Default: "inProgress". */
   state: SessionState;
