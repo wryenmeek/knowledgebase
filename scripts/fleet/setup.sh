@@ -37,30 +37,17 @@ echo "✅ Dependencies installed."
 
 echo ""
 
-# Scaffold .env if it doesn't exist
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FLEET_DIR="$SCRIPT_DIR"
-ENV_FILE="$FLEET_DIR/.env"
-ENV_EXAMPLE="$FLEET_DIR/.env.example"
-
-if [ ! -f "$ENV_FILE" ]; then
-  if [ -f "$ENV_EXAMPLE" ]; then
-    cp "$ENV_EXAMPLE" "$ENV_FILE"
-    echo "📝 Created .env from template. Edit it with your API keys."
-  else
-    echo "⚠️  No .env.example found. Create .env manually with JULES_API_KEY and GITHUB_TOKEN."
-  fi
-else
-  echo "✅ .env already exists."
-fi
+# Bun auto-loads .env for `bun run` and `bun test`, so credentials must not live in .env files here.
+echo "ℹ️  Bun auto-loads .env files (including for bun test). Do not store real credentials in .env;"
+echo "   export them in your shell instead."
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "📋 Next steps (manual):"
 echo ""
-echo "  1. Edit .env with your API keys:"
-echo "     JULES_API_KEY=your-key-here"
-echo "     GITHUB_TOKEN=your-token-here"
+echo "  1. Export your API keys in the shell (not in a .env file):"
+echo "     export JULES_API_KEY=your-key-here"
+echo "     export GITHUB_TOKEN=your-token-here"
 echo ""
 echo "  2. Verify fleet workflows exist in .github/workflows/:"
 echo "     - fleet-plan.yml"

@@ -129,6 +129,33 @@ bun run jules-account-probe.ts
 
 ---
 
+## Credentials and `.env` auto-loading
+
+Bun loads `.env` (and the other `.env.*` variants Bun documents) from the
+current working directory automatically for `bun run` **and** `bun test` (verified on the
+pinned CI version, Bun 1.3.1, and on 1.4.5). Running from `scripts/fleet/`
+loads `scripts/fleet/.env`; running from the repo root loads the repo-root
+`.env`.
+
+- **Do not keep real `JULES_API_KEY` or `GITHUB_TOKEN` values in a `.env` file
+  that Bun can load.** `bun test` would inject them into the test process, and
+  any test that reaches a non-mocked path could then call live APIs.
+- Export credentials in the shell for the command that needs them, and unset
+  them afterwards:
+
+  ```bash
+  export JULES_API_KEY=<your-key>
+  bun run jules-account-probe.ts
+  unset JULES_API_KEY
+  ```
+
+- Do not rely on `--no-env-file` or `bunfig.toml` `env = false`: neither
+  disables auto-loading on Bun 1.3.1.
+- Before asking the user for `JULES_API_KEY`, check whether it is already
+  exported in the shell (`printenv JULES_API_KEY >/dev/null`).
+
+---
+
 ## Jules SDK gotchas
 
 ### There is no "cancel" endpoint — use archive

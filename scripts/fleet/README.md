@@ -31,12 +31,14 @@ Do not use `npm install`. This project requires Bun.
 | `FLEET_ALLOW_NO_CHECKS` | No | Allow merge to proceed when PR has zero check runs (`false` by default; fail-closed). |
 | `FLEET_PENDING_DATE` | No | Fleet date override (`YYYY_MM_DD`) so dispatch/merge can target a prior planning day. Invalid format fails preflight. |
 
-> **Note:** Bun does **not** auto-load `.env` files. Export variables explicitly before running scripts locally:
+> **Warning:** Bun **auto-loads** `.env` (and the other `.env.*` variants Bun documents) from the current working directory for both `bun run` and `bun test` (verified on the pinned Bun 1.3.1 and on 1.4.5). Do not keep real credentials in `scripts/fleet/.env` or the repo-root `.env`: `bun test` would load them into the test process. Export them in your shell for the single command that needs them instead:
 > ```bash
-> export $(grep JULES_API_KEY .env | xargs) && bun run jules-account-probe.ts
+> export JULES_API_KEY=<your-key>   # do not write it to a .env file
+> bun run jules-account-probe.ts
 > # or for the archive tool:
-> export $(grep JULES_API_KEY .env | xargs) && bun run archive-stale-sessions.ts --older-than-days 7 --repo current
+> bun run archive-stale-sessions.ts --older-than-days 7 --repo current
 > ```
+> `--no-env-file` and `bunfig.toml` `env = false` do not disable auto-loading on Bun 1.3.1, so do not rely on them while the CI pin is 1.3.1. See `.github/instructions/fleet-operations.instructions.md` § Credentials and `.env` auto-loading.
 
 ## Scripts
 
