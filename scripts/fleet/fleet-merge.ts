@@ -41,8 +41,12 @@ import { findFleetRepoRoot, resolveFleetDir } from "./github/fleet-paths.js";
 import {
   createGitRunner,
   fleetSessionsRelativePath,
+  parseFleetSessions,
+  persistFleetSessions,
   readFleetSessions,
   type FleetSessionMapping,
+  type PersistFleetSessionsOptions,
+  type PersistFleetSessionsResult,
   type ReadFleetSessionsOptions,
 } from "./github/fleet-state.js";
 import {
@@ -188,6 +192,37 @@ export function loadRedispatchSessions(
     });
   }
   return sessionMapping.sessions;
+}
+
+/**
+ * Writes the redispatch session mapping back to the local checkout, then
+ * merges the redispatched `taskId` entry into `fleet-state` (never `main`) so
+ * CI readers see the new session (issue #812, ADR-019 Amendment 5). The date
+ * and full mapping are validated before anything is written; the local copy
+ * is written next so a rerun after a failed push still reads the fresh
+ * mapping. Only the `taskId` entry is merged onto the fleet-state tip (the
+ * full mapping seeds the file only when fleet-state has none for the date),
+ * so concurrent writers' entries are never clobbered. A push that fails
+ * every attempt throws and aborts the merge run (fail closed).
+ */
+export async function persistRedispatchSessions(
+  date: string,
+  fleetDir: string,
+  sessions: FleetSessionMapping[],
+  taskId: string,
+  options: PersistFleetSessionsOptions
+): Promise<PersistFleetSessionsResult> {
+  const relativePath = fleetSessionsRelativePath(date);
+  const content = JSON.stringify(sessions, null, 2);
+  const validated = parseFleetSessions(content, `redispatch mapping for ${relativePath}`);
+  const updates = validated.filter((entry) => entry.taskId === taskId);
+  if (updates.length !== 1) {
+    throw new Error(
+      `Redispatch mapping for ${relativePath} must contain exactly one entry for task ${JSON.stringify(taskId)} (found ${updates.length}).`
+    );
+  }
+  await Bun.write(path.join(fleetDir, "sessions.json"), content);
+  return persistFleetSessions(date, updates, { ...options, seedIfMissing: validated });
 }
 
 export async function main(): Promise<void> {
@@ -415,8 +450,9 @@ export async function main(): Promise<void> {
               };
             },
             persistSessions: async (nextSessions) => {
-              const sessionsPath = path.join(fleetDir, "sessions.json");
-              await Bun.write(sessionsPath, JSON.stringify(nextSessions, null, 2));
+              await persistRedispatchSessions(date, fleetDir, nextSessions, task.id, {
+                git: createGitRunner(root),
+              });
             },
           });
           if (resolution.action === "abort") {

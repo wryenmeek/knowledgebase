@@ -631,3 +631,21 @@ def test_ci2_workflow_file_is_included_in_scanned_yaml_files() -> None:
     assert (
         "ci-2-analyst-diagnostics.yml" in yaml_files
     ), "ci-2-analyst-diagnostics.yml must be present and scanned by WorkflowYamlSyntaxTests"
+
+
+def test_bun_is_installed_before_pytest_for_fleet_workflow_e2e_tests() -> None:
+    """Issue #812: fleet-merge conflict-recovery e2e tests need bun in CI-2."""
+    import yaml
+
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["analyst-diagnostics"]["steps"]
+    names = [step.get("name") for step in steps]
+    setup = steps[names.index("Set up Bun (fleet workflow e2e tests)")]
+    install = steps[names.index("Install fleet dependencies (frozen lockfile)")]
+    diagnostics = names.index("Run analyst diagnostics (lint + unit tests)")
+
+    assert setup["uses"] == "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6"
+    assert setup["with"]["bun-version"] == "1.3.1"
+    assert install["working-directory"] == "scripts/fleet"
+    assert install["run"].strip() == "bun install --frozen-lockfile"
+    assert names.index(setup["name"]) < names.index(install["name"]) < diagnostics

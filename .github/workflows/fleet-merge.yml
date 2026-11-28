@@ -117,7 +117,11 @@ jobs:
           # runs bun fleet-dispatch.ts in an ephemeral runner working tree
           # and never commits/pushes the result) — so the automated PRs
           # this filter must recognize would always fail that lookup
-          # (Codex finding on #566, round 3). The anchored footer format,
+          # (Codex finding on #566, round 3). Since #809/#812 the mapping
+          # is persisted only to the unprotected fleet-state branch, which is
+          # not trustworthy enough to act as an identity gate either; it is
+          # used solely to recover task prompts on conflict. The anchored
+          # footer format,
           # generated verbatim by Jules and tied to the actual
           # repository_owner login, is the authoritative signal instead.
           #
@@ -225,16 +229,19 @@ jobs:
             # Recover original task prompt from fleet data; fall back to PR body.
             SESSION_ID=$(gh pr view "$PR_NUM" --json body -q '.body' \
               | grep -oE 'https://jules\.google\.com/task/[A-Za-z0-9_-]+' \
-              | sed 's|.*/||' || true)
-            FLEET_DIR=$(find .fleet -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -1 || true)
+              | sed 's|.*/||' | head -n1 || true)
+            # Issue #812: resolve sessionId -> taskId through the shared reader
+            # (scripts/fleet/github/fleet-state.ts: local copy, then
+            # origin/fleet-state); the prompt itself comes only from
+            # issue_tasks.json on the protected main checkout.
             TASK_PROMPT=""
-            if [ -n "$SESSION_ID" ] && [ -n "$FLEET_DIR" ]; then
-              TASK_ID=$(jq -r --arg sid "$SESSION_ID" \
-                '.[] | select(.sessionId == $sid) | .taskId // empty' \
-                "${FLEET_DIR%/}/sessions.json" 2>/dev/null || true)
-              [ -n "$TASK_ID" ] && TASK_PROMPT=$(jq -r --arg tid "$TASK_ID" \
-                '.tasks[] | select(.id == $tid) | .prompt // empty' \
-                "${FLEET_DIR%/}/issue_tasks.json" 2>/dev/null || true)
+            if [ -n "$SESSION_ID" ]; then
+              RESOLVE_RC=0
+              TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts) || RESOLVE_RC=$?
+              if [ "$RESOLVE_RC" -ne 0 ]; then
+                echo "::warning::resolve-task-prompt.ts exited ${RESOLVE_RC} for PR #${PR_NUM}; falling back to the PR body."
+                TASK_PROMPT=""
+              fi
             fi
             [ -z "$TASK_PROMPT" ] && TASK_PROMPT=$(gh pr view "$PR_NUM" --json body -q '.body')
 
@@ -348,7 +355,10 @@ jobs:
           # manual/historical commits, never by the automated
           # fleet-dispatch-after-merge.yml pipeline itself, so real
           # automation-generated PRs would always fail that lookup (Codex
-          # finding on #566, round 3).
+          # finding on #566, round 3). Since #809/#812 the automated
+          # pipeline persists the mapping only to the unprotected fleet-state
+          # branch, which is not trustworthy enough to act as an identity
+          # gate; it is used solely to recover task prompts on conflict.
           #
           # The match is fully line-anchored (`^...$` with the `m` flag)
           # and requires the opening `*`, so a PR merely quoting the footer
@@ -410,16 +420,19 @@ jobs:
 
               SESSION_ID=$(gh pr view "$PR_NUM" --json body -q '.body' \
                 | grep -oE 'https://jules\.google\.com/task/[A-Za-z0-9_-]+' \
-                | sed 's|.*/||' || true)
-              FLEET_DIR=$(find .fleet -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -1 || true)
+                | sed 's|.*/||' | head -n1 || true)
+              # Issue #812: resolve sessionId -> taskId through the shared reader
+              # (scripts/fleet/github/fleet-state.ts: local copy, then
+              # origin/fleet-state); the prompt itself comes only from
+              # issue_tasks.json on the protected main checkout.
               TASK_PROMPT=""
-              if [ -n "$SESSION_ID" ] && [ -n "$FLEET_DIR" ]; then
-                TASK_ID=$(jq -r --arg sid "$SESSION_ID" \
-                  '.[] | select(.sessionId == $sid) | .taskId // empty' \
-                  "${FLEET_DIR%/}/sessions.json" 2>/dev/null || true)
-                [ -n "$TASK_ID" ] && TASK_PROMPT=$(jq -r --arg tid "$TASK_ID" \
-                  '.tasks[] | select(.id == $tid) | .prompt // empty' \
-                  "${FLEET_DIR%/}/issue_tasks.json" 2>/dev/null || true)
+              if [ -n "$SESSION_ID" ]; then
+                RESOLVE_RC=0
+                TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts) || RESOLVE_RC=$?
+                if [ "$RESOLVE_RC" -ne 0 ]; then
+                  echo "::warning::resolve-task-prompt.ts exited ${RESOLVE_RC} for PR #${PR_NUM}; falling back to the PR body."
+                  TASK_PROMPT=""
+                fi
               fi
               [ -z "$TASK_PROMPT" ] && TASK_PROMPT=$(gh pr view "$PR_NUM" --json body -q '.body')
 

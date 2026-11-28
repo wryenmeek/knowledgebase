@@ -72,6 +72,7 @@ def build_fixture_repo(
         ["git", "init", "--bare", "-b", initial_branch, str(origin_bare)],
         check=True,
         capture_output=True,
+        env=_hermetic_git_env(),
     )
 
     repo = tmp_path / "repo"
@@ -81,6 +82,8 @@ def build_fixture_repo(
     _run_git(repo, "init", "-b", initial_branch)
     _run_git(repo, "config", "user.name", "Fleet Harness")
     _run_git(repo, "config", "user.email", "fleet-harness@example.invalid")
+    _run_git(repo, "config", "commit.gpgsign", "false")
+    _run_git(repo, "config", "tag.gpgsign", "false")
     _run_git(repo, "remote", "add", "origin", str(origin_bare))
 
     # Always populate at least one commit on the initial branch so other
@@ -126,6 +129,17 @@ def _materialize_branch(
     _run_git(repo, "commit", "--allow-empty", "-m", f"fixture: {branch}")
 
 
+def _hermetic_git_env() -> dict[str, str]:
+    """os.environ without inherited GIT_* variables.
+
+    Drops repository redirects (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE) and
+    injected config (GIT_CONFIG_COUNT/KEY_n/VALUE_n) so fixture setup behaves
+    the same inside git hooks and sandboxes; signing is disabled through the
+    fixture repo's own config instead.
+    """
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
 def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git inside the fixture repo; raise on non-zero exit."""
     return subprocess.run(
@@ -134,6 +148,7 @@ def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         check=True,
+        env=_hermetic_git_env(),
     )
 
 
