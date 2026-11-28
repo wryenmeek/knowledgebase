@@ -1,6 +1,6 @@
 ---
 scope: module
-last_updated: 2026-10-08
+last_updated: 2026-11-28
 ---
 
 # CONTEXT — scripts/kb/
