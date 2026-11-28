@@ -39,6 +39,13 @@ import {
 import { inspectPullRequestChangedFiles } from "./github/pr-file-sanity.js";
 import { findFleetRepoRoot, resolveFleetDir } from "./github/fleet-paths.js";
 import {
+  createGitRunner,
+  fleetSessionsRelativePath,
+  readFleetSessions,
+  type FleetSessionMapping,
+  type ReadFleetSessionsOptions,
+} from "./github/fleet-state.js";
+import {
   handleFleetFatalError,
   logMutationAttemptFailure,
 } from "./_fleet_output.js";
@@ -161,6 +168,28 @@ export async function runFleetMergePreMergeGate(
   });
 }
 
+/**
+ * Loads the redispatch session mapping (local write-back first, then
+ * origin/fleet-state; issue #375). Fails closed when neither has it.
+ */
+export function loadRedispatchSessions(
+  date: string,
+  options: ReadFleetSessionsOptions
+): FleetSessionMapping[] {
+  const sessionMapping = readFleetSessions(date, options);
+  if (sessionMapping === null) {
+    throw new PreflightFailureError({
+      contract: MUTATION_EXECUTION_CONTRACT,
+      operation: "fleet-merge:redispatch",
+      classification: "preflight",
+      failures: [
+        `Session mapping ${fleetSessionsRelativePath(date)} not found in the local checkout or on origin/fleet-state.`,
+      ],
+    });
+  }
+  return sessionMapping.sessions;
+}
+
 export async function main(): Promise<void> {
   assertFleetEnvironment({
     requireJulesApiKey: true,
@@ -239,11 +268,12 @@ export async function main(): Promise<void> {
   // Load task ordering (already sorted by risk in the analysis phase)
   const analysis = (await Bun.file(path.join(fleetDir, "issue_tasks.json")).json()) as IssueAnalysis;
 
-  // Load session mapping written by fleet-dispatch.ts
-  const sessions = (await Bun.file(path.join(fleetDir, "sessions.json")).json()) as Array<{
-    taskId: string;
-    sessionId: string;
-  }>;
+  // Load the session mapping written by fleet-dispatch.ts and persisted to
+  // the fleet-state branch by fleet-dispatch-after-merge.yml (issue #375).
+  const sessions = loadRedispatchSessions(date, {
+    git: createGitRunner(root),
+    localFleetRoot: path.dirname(fleetDir),
+  });
 
   // Find open PRs created by fleet sessions
   async function findFleetPRs() {

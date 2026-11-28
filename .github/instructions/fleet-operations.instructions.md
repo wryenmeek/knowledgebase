@@ -300,7 +300,9 @@ comments fail with `Resource not accessible by integration` because
 the workflow declares only `permissions: contents: write` (not
 `issues: write`). Functional dispatch is unaffected — Jules sessions
 spawn normally, and the session→task mapping is written to
-`.fleet/<date>/sessions.json` for offline correlation. Issue #311 will
+`.fleet/<date>/sessions.json` and persisted to the unprotected `fleet-state`
+branch (never `main`; issue #375, ADR-019 Amendment 5) where
+`scripts/fleet/github/fleet-state.ts` reads it back for correlation. Issue #311 will
 add `issues: write` after Issue #310 lands (granting it earlier would
 compound the blast radius of any unfixed Layer 6 issue). When the
 `fleet-orchestrator` App is in use, this telemetry gap closes

@@ -634,6 +634,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
     "scripts/fleet/**": {
         "Runtime mode": ("Mixed surface", "read-only only", "blocking-only", "external"),
         "Writable paths": ("None within the repository", "non-governed fleet artifacts"),
+        "Read-only / prerequisite paths": ("`.fleet/.pending_session` and `.fleet/<date>/sessions.json` on the `fleet-state` branch", "scripts/fleet/github/fleet-state.ts"),
         "Lock requirements": ("None within the repository", "FLEET_MUTATION_MAX_ATTEMPTS"),
         "Artifact / schema owners": ("@google/jules-sdk", "scripts/fleet/_fleet_output.ts", "scripts/fleet/preMergeSanityCheck.ts", "ADR-019", "ADR-032"),
         "Hard-fail behavior": ("missing env", "Jules quota saturation", "soft-warn", "pre-merge sanity check failure", "fail closed"),
@@ -647,7 +648,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "scripts/fleet/fleet-dispatch.ts": {
         "Runtime mode": ("blocking-only", "external", "issue-label transitions"),
-        "Writable paths": (".fleet/<date>/sessions.json", "non-governed fleet artifact"),
+        "Writable paths": (".fleet/<date>/sessions.json", "non-governed fleet artifact", "`fleet-state` branch only", "never written to `main`"),
         "Lock requirements": ("None within the repository", "fleet-dispatch-label-driven"),
         "Artifact / schema owners": ("ADR-019", "ADR-033", ".github/workflows/fleet-dispatch-after-merge.yml", "@google/jules-sdk"),
         "Hard-fail behavior": ("missing/invalid planning artifact", "base-branch ≠ `main`", "label-event pagination failure", "0/0/0 staged-diff", "fail closed"),
@@ -662,7 +663,8 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "scripts/fleet/fleet-merge.ts": {
         "Runtime mode": ("blocking-only", "external", "issue-label cleanup"),
-        "Writable paths": ("None within the working-tree repo",),
+        "Writable paths": ("sessions.json` local working-tree write-back on redispatch only", "non-governed fleet artifact", "not pushed to `fleet-state`"),
+        "Read-only / prerequisite paths": ("local checkout first, then `origin/fleet-state`", "scripts/fleet/github/fleet-state.ts"),
         "Lock requirements": ("None within the repository",),
         "Artifact / schema owners": ("ADR-019", "ADR-033", ".github/workflows/fleet-merge.yml", "scripts/fleet/github/pr-file-sanity.ts", "@google/jules-sdk"),
         "Hard-fail behavior": ("missing sessions.json", "merge conflict", "issue-label mutation failure", "0/0/0 PR diff", "fail closed"),
