@@ -15,6 +15,7 @@ if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
 from repair_markdown_structure import REPO_ROOT, repair_markdown_structure
+from scripts.kb import path_utils
 
 MARKDOWN_LINK_RE = re.compile(r'(?<!!)\[[^\]]+\]\(([^)]+)\)')
 
@@ -71,7 +72,22 @@ def validate_doc_batch(
     *,
     repo_root: str | Path = REPO_ROOT,
 ) -> DocBatchResult:
-    repo_root_path = Path(repo_root)
+    """Validate sources and repo-contained local Markdown link targets.
+
+    Leading-slash links retain repository-root-relative semantics. Containment
+    checks are snapshots, not protection against concurrent filesystem changes.
+    """
+    try:
+        repo_root_path = Path(repo_root).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return DocBatchResult(
+            valid=False,
+            reason_code='batch_invalid',
+            results=tuple(
+                DocValidationResult(str(path), False, 'invalid_path', 'repository root cannot be resolved')
+                for path in paths
+            ),
+        )
     results: list[DocValidationResult] = []
     for raw_path in paths:
         repair_result = repair_markdown_structure(raw_path, repo_root=repo_root_path)
@@ -96,11 +112,23 @@ def validate_doc_batch(
             )
             continue
         missing_link: str | None = None
+        link_reason = 'missing_link'
         for raw_target in MARKDOWN_LINK_RE.findall(repair_result.normalized_text):
             normalized_target = _normalize_internal_target(repair_result.path, raw_target)
             if normalized_target is None:
                 continue
-            if not (repo_root_path / normalized_target).exists():
+            try:
+                target_path = path_utils.resolve_within_repo(repo_root_path, normalized_target)
+                target_exists = target_path.exists()
+            except path_utils.RepoRelativePathError:
+                missing_link = normalized_target
+                link_reason = 'path_traversal'
+                break
+            except (OSError, RuntimeError, ValueError):
+                missing_link = normalized_target
+                link_reason = 'invalid_path'
+                break
+            if not target_exists:
                 missing_link = normalized_target
                 break
         if missing_link is not None:
@@ -108,8 +136,12 @@ def validate_doc_batch(
                 DocValidationResult(
                     path=repair_result.path,
                     valid=False,
-                    reason_code='missing_link',
-                    message=f'internal markdown link target does not exist: {missing_link}',
+                    reason_code=link_reason,
+                    message=(
+                        f'internal markdown link target does not exist: {missing_link}'
+                        if link_reason == 'missing_link'
+                        else f'internal markdown link target is not safely repo-local: {missing_link}'
+                    ),
                 )
             )
             continue

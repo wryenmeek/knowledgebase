@@ -92,13 +92,25 @@ def repair_markdown_structure(
     *,
     repo_root: str | Path = REPO_ROOT,
 ) -> MarkdownRepairResult:
+    """Read only an allowlisted document whose resolved target is also allowlisted.
+
+    Contained symlinks are permitted. Checks assume a stable filesystem; this is
+    not an atomic no-follow open against concurrent path replacement.
+    """
     normalized_path, path_error = normalize_repo_relative_path(path)
     if path_error is not None:
         return MarkdownRepairResult(False, path_error, str(path))
-    source_path = Path(repo_root) / normalized_path
     try:
+        root = Path(repo_root).resolve(strict=True)
+        source_path = path_utils.resolve_within_repo(root, normalized_path)
+        # An allowed spelling must not alias a disallowed resolved surface.
+        _, resolved_error = normalize_repo_relative_path(source_path.relative_to(root))
+        if resolved_error is not None:
+            return MarkdownRepairResult(False, resolved_error, normalized_path)
         original_text = source_path.read_text(encoding='utf-8')
-    except FileNotFoundError:
+    except path_utils.RepoRelativePathError:
+        return MarkdownRepairResult(False, 'path_traversal', normalized_path)
+    except (OSError, RuntimeError, ValueError):
         return MarkdownRepairResult(False, 'invalid_path', normalized_path)
     normalized_text = normalize_markdown_structure(original_text)
     return MarkdownRepairResult(
