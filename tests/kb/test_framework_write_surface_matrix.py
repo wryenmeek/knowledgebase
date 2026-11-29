@@ -632,7 +632,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
         "Hard-fail behavior": ("missing required env", "relay validation failure", "dispatch failure", "fail closed"),
     },
     "scripts/fleet/**": {
-        "Runtime mode": ("Mixed surface", "read-only only", "blocking-only", "external", "resolve-task-prompt.ts"),
+        "Runtime mode": ("Mixed surface", "read-only only", "blocking-only", "external", "resolve-task-prompt.ts", "redispatch-task.ts"),
         "Writable paths": ("None within the repository", "non-governed fleet artifacts"),
         "Read-only / prerequisite paths": ("`.fleet/.pending_session` and `.fleet/<date>/sessions.json` on the `fleet-state` branch", "scripts/fleet/github/fleet-state.ts"),
         "Lock requirements": ("None within the repository", "FLEET_MUTATION_MAX_ATTEMPTS"),
@@ -676,6 +676,14 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
         "Lock requirements": ("None",),
         "Artifact / schema owners": (".github/workflows/fleet-merge.yml", "ADR-019"),
         "Hard-fail behavior": ("invalid `FLEET_SESSION_ID`", "exit 2", "PR body", "`::warning::`", "fail closed"),
+    },
+    "scripts/fleet/redispatch-task.ts": {
+        "Runtime mode": ("blocking-only", "external", "`fleet-state` branch push"),
+        "Writable paths": ("`fleet-state` branch only", "only the redispatched `taskId` entry", "persistFleetSessions", "git push origin -- <commit>:refs/heads/fleet-state", "never written to `main`"),
+        "Read-only / prerequisite paths": ("FLEET_SESSION_ID", "JULES_BASE_BRANCH", "step-scoped", "scripts/fleet/resolve-task-prompt.ts", "before `gh pr close`"),
+        "Lock requirements": ("None within the repository",),
+        "Artifact / schema owners": (".github/workflows/fleet-merge.yml", "scripts/fleet/github/fleet-state.ts", "@google/jules-sdk", "ADR-019"),
+        "Hard-fail behavior": ("exit 2 before any dispatch", "unreadable mapping", "before `jules.run`", "never treated as unmapped", "no push", "`::error::`", "archive-or-record-manually", "leaves the original PR open", "fail closed"),
     },
     "scripts/fleet/fleet-analyze.ts": {
         "Runtime mode": ("read-only only",),

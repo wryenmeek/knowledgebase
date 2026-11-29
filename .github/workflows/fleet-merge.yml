@@ -226,38 +226,23 @@ jobs:
           if echo "$UPDATE_OUTPUT" | grep -qi "conflict\|cannot be rebased"; then
             echo "⚠️ Conflict on PR #${PR_NUM}. Closing and re-dispatching..."
 
-            # Recover original task prompt from fleet data; fall back to PR body.
-            SESSION_ID=$(gh pr view "$PR_NUM" --json body -q '.body' \
+            PR_BODY=$(gh pr view "$PR_NUM" --json body -q '.body')
+            SESSION_ID=$(printf '%s\n' "$PR_BODY" \
               | grep -oE 'https://jules\.google\.com/task/[A-Za-z0-9_-]+' \
               | sed 's|.*/||' | head -n1 || true)
-            # Issue #812: resolve sessionId -> taskId through the shared reader
-            # (scripts/fleet/github/fleet-state.ts: local copy, then
-            # origin/fleet-state); the prompt itself comes only from
-            # issue_tasks.json on the protected main checkout.
-            TASK_PROMPT=""
-            if [ -n "$SESSION_ID" ]; then
-              RESOLVE_RC=0
-              TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts) || RESOLVE_RC=$?
-              if [ "$RESOLVE_RC" -ne 0 ]; then
-                echo "::warning::resolve-task-prompt.ts exited ${RESOLVE_RC} for PR #${PR_NUM}; falling back to the PR body."
-                TASK_PROMPT=""
-              fi
-            fi
-            [ -z "$TASK_PROMPT" ] && TASK_PROMPT=$(gh pr view "$PR_NUM" --json body -q '.body')
-
             # Recover base branch before closing — gh pr view works on open PRs.
             PR_BASE=$(gh pr view "$PR_NUM" --json baseRefName -q '.baseRefName')
-            # Re-dispatch BEFORE closing: if bun fails, set -e stops here and the
-            # original PR remains open rather than being permanently lost.
-            JULES_REPO="${REPO}" TASK_PROMPT="${TASK_PROMPT}" JULES_BASE_BRANCH="${PR_BASE}" bun -e "
-              import { jules } from '@google/jules-sdk';
-              const run = await jules.run({
-                prompt: process.env.TASK_PROMPT,
-                source: { github: process.env.JULES_REPO, baseBranch: process.env.JULES_BASE_BRANCH },
-              });
-              console.log('Re-dispatched session:', run.id);
-            "
-            # Only close after the re-dispatch succeeds (no task loss on bun failure).
+            # Issue #823: redispatch-task.ts resolves the original prompt via
+            # resolve-task-prompt.ts (#812: shared fleet-state reader; prompt
+            # only from issue_tasks.json on main; PR-body fallback), runs
+            # jules.run, then merges {taskId, new sessionId} into fleet-state
+            # (never main) via persistFleetSessions. Any failure (dispatch or
+            # persist) exits non-zero, so set -e stops here and the original
+            # PR stays open.
+            FLEET_SESSION_ID="$SESSION_ID" FLEET_FALLBACK_PROMPT="$PR_BODY" \
+              JULES_REPO="$REPO" JULES_BASE_BRANCH="$PR_BASE" \
+              bun scripts/fleet/redispatch-task.ts
+            # Only close after the re-dispatch and fleet-state persist succeed.
             gh pr close "$PR_NUM" \
               --comment "⚠️ Closed by fleet-merge: conflict after rebase. Task re-dispatched — new PR will auto-merge when its CI passes."
             echo "✅ Re-dispatched. New PR will trigger this workflow when its CI passes."
@@ -418,35 +403,19 @@ jobs:
             if echo "$UPDATE_OUTPUT" | grep -qi "conflict\|cannot be rebased"; then
               echo "  ⚠️ Conflict on PR #${PR_NUM}. Re-dispatching..."
 
-              SESSION_ID=$(gh pr view "$PR_NUM" --json body -q '.body' \
+              PR_BODY=$(gh pr view "$PR_NUM" --json body -q '.body')
+              SESSION_ID=$(printf '%s\n' "$PR_BODY" \
                 | grep -oE 'https://jules\.google\.com/task/[A-Za-z0-9_-]+' \
                 | sed 's|.*/||' | head -n1 || true)
-              # Issue #812: resolve sessionId -> taskId through the shared reader
-              # (scripts/fleet/github/fleet-state.ts: local copy, then
-              # origin/fleet-state); the prompt itself comes only from
-              # issue_tasks.json on the protected main checkout.
-              TASK_PROMPT=""
-              if [ -n "$SESSION_ID" ]; then
-                RESOLVE_RC=0
-                TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts) || RESOLVE_RC=$?
-                if [ "$RESOLVE_RC" -ne 0 ]; then
-                  echo "::warning::resolve-task-prompt.ts exited ${RESOLVE_RC} for PR #${PR_NUM}; falling back to the PR body."
-                  TASK_PROMPT=""
-                fi
-              fi
-              [ -z "$TASK_PROMPT" ] && TASK_PROMPT=$(gh pr view "$PR_NUM" --json body -q '.body')
-
-              # Re-dispatch BEFORE closing (same durability reason as merge-on-ci-pass:
-              # if bun fails, set -e stops here and the PR stays open, no task loss).
-              JULES_REPO="${REPO}" TASK_PROMPT="${TASK_PROMPT}" JULES_BASE_BRANCH="${BASE_BRANCH}" bun -e "
-                import { jules } from '@google/jules-sdk';
-                const run = await jules.run({
-                  prompt: process.env.TASK_PROMPT,
-                  source: { github: process.env.JULES_REPO, baseBranch: process.env.JULES_BASE_BRANCH },
-                });
-                console.log('Re-dispatched:', run.id);
-              "
-              # Only close after re-dispatch succeeds.
+              # Issue #823: same redispatch CLI as merge-on-ci-pass — resolves
+              # the prompt (#812), runs jules.run, and records the new session
+              # in fleet-state (never main) before the PR is closed. A dispatch
+              # or persist failure exits non-zero and stops the sweep with the
+              # PR still open.
+              FLEET_SESSION_ID="$SESSION_ID" FLEET_FALLBACK_PROMPT="$PR_BODY" \
+                JULES_REPO="$REPO" JULES_BASE_BRANCH="$BASE_BRANCH" \
+                bun scripts/fleet/redispatch-task.ts
+              # Only close after re-dispatch and fleet-state persist succeed.
               gh pr close "$PR_NUM" \
                 --comment "⚠️ Closed by fleet-merge (manual sweep): conflict. Task re-dispatched."
               continue

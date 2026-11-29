@@ -424,17 +424,50 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
     attempt throws without further retry and aborts the merge run (fail
     closed). It lives in the helper rather than a `fleet-merge.yml` step
     because `fleet-merge.yml` never runs `fleet-merge.ts`; the script runs
-    only from an operator checkout (`bun run merge`).
+    only from an operator checkout (`bun run merge`). The workflow's own
+    conflict re-dispatch reuses the same helper (issue #823, below).
   - **Workflow conflict recovery.** Both conflict-recovery blocks in
     `fleet-merge.yml` replace the "newest local `.fleet/` dir + `jq`" lookup
     with `scripts/fleet/resolve-task-prompt.ts`, which resolves
     `sessionId -> taskId` through `readFleetSessions` (same local-then-
     `fleet-state` order) across the newest 30 planning dates and takes the
     prompt only from `issue_tasks.json` on the `main` checkout. An unmapped
-    session prints nothing, so the existing PR-body fallback still applies.
+    session yields no prompt, so the existing PR-body fallback still applies.
     The workflow passes only the first Jules session id found in the PR body
-    (`head -n1`), captures the resolver's exit code, and on any non-zero exit
-    emits a `::warning::` and falls back to the PR body.
+    (`head -n1`).
+- Issue #823 (same date, amended in place) records the workflow's conflict
+  re-dispatch sessions. Both conflict-recovery blocks in `fleet-merge.yml`
+  replace the resolver call plus inline `bun -e "jules.run(...)"` with
+  `bun scripts/fleet/redispatch-task.ts`, a typed CLI that takes all values
+  from env vars (`FLEET_SESSION_ID`, `FLEET_FALLBACK_PROMPT`, `JULES_REPO`,
+  `JULES_BASE_BRANCH`; `JULES_API_KEY` stays step-scoped). Invalid env input
+  exits 2 before any dispatch. Prompt resolution goes through the strict
+  `resolveTaskPromptState` in `resolve-task-prompt.ts`, which has four outcomes:
+  - **mapped** — dispatch the prompt from `issue_tasks.json` on `main`, then
+    upsert `{taskId, sessionId}` into `.fleet/<date>/sessions.json` on
+    `fleet-state` through `persistFleetSessions` (same per-entry merge,
+    argv-safe push, 3 attempts; never `main`).
+  - **unmapped** (or no/invalid session id in the PR body, which never reaches
+    the resolver) — dispatch the PR body; the replacement has no `taskId`, so
+    it is not recorded (`::warning::`).
+  - **no-prompt** (the mapped task has no prompt on `main`) — treated like
+    unmapped: dispatch the PR body and do not extend the inconsistent mapping
+    (`::warning::`).
+  - **error** (fleet-state fetch failed, or a `sessions.json`/`issue_tasks.json`
+    is malformed) — `::error::` and exit 1 **before** `jules.run`, so
+    unreadable state is never mistaken for "unmapped".
+
+  The workflow runs `gh pr close` only after the CLI exits 0, so a resolution,
+  dispatch, or persist failure fails the step and leaves the original PR open.
+  Because the new session id exists only after `jules.run` returns, a persist
+  failure leaves that new session unrecorded; the CLI's `::error::` prints the
+  fleet date, `taskId`, and new `sessionId`, and tells the operator to either
+  archive the session in Jules or record `{taskId, sessionId}` in
+  `.fleet/<date>/sessions.json` on `fleet-state` manually before retrying.
+- With #812 and #823, both `fleet-merge.ts` redispatch and `fleet-merge.yml`
+  conflict re-dispatch record the replacement session in the `fleet-state`
+  mapping; the only re-dispatches left unrecorded are PR-body fallbacks
+  (unmapped or no-prompt), which archive joins still skip fail closed.
 
 ### What did not change
 
@@ -444,10 +477,6 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
 - Missing mappings still fail closed: archive `--apply` refuses current-repo
   sessions it cannot join to an issue, and `fleet-merge.ts` redispatch throws a
   preflight failure.
-- The inline `bun -e` re-dispatch in `fleet-merge.yml` conflict recovery still
-  does not record the new Jules session in the `fleet-state` mapping, so
-  archive joins for those sessions fall back to the fail-closed skip; this is
-  tracked as follow-up work.
 
 ## References
 

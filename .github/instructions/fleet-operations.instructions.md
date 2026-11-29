@@ -307,7 +307,9 @@ branch (never `main`; issue #375, ADR-019 Amendment 5) where
 redispatched task's entry into the `fleet-state` copy through
 `persistFleetSessions` (re-read tip each attempt, argv-safe fast-forward push,
 3 attempts, fail closed), and `fleet-merge.yml` conflict recovery resolves prompts from it via
-`scripts/fleet/resolve-task-prompt.ts` (issue #812). Issue #311 will
+`scripts/fleet/resolve-task-prompt.ts` (issue #812) and re-dispatches through
+`scripts/fleet/redispatch-task.ts`, which records the new session the same way
+before the original PR is closed (issue #823). Issue #311 will
 add `issues: write` after Issue #310 lands (granting it earlier would
 compound the blast radius of any unfixed Layer 6 issue). When the
 `fleet-orchestrator` App is in use, this telemetry gap closes

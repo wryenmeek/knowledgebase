@@ -110,9 +110,9 @@ jobs:
       - name: Install test dependencies
         run: pip install --quiet pytest pytest-cov pyyaml
 
-      # Issue #812: tests/kb/test_fleet_merge_conflict_recovery.py executes the
-      # real fleet-merge.yml conflict-recovery steps, which run
-      # scripts/fleet/resolve-task-prompt.ts under bun. Those tests fail (not
+      # Issues #812/#823: tests/kb/test_fleet_merge_conflict_recovery.py executes
+      # the real fleet-merge.yml conflict-recovery steps, which run
+      # scripts/fleet/redispatch-task.ts under bun. Those tests fail (not
       # skip) when CI is set and bun is missing.
       - name: Set up Bun (fleet workflow e2e tests)
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
