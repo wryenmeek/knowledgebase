@@ -8,7 +8,8 @@ Covers:
 - Secret scoping (JULES_API_KEY must not appear at job level in either job)
 - Shell injection guards (inputs.* must not be inline in run: blocks; both spaced
   and no-space expression forms are checked)
-- Bun version pin (must be 1.3.1, not latest, in all bun workflow files)
+- Bun version pin: see test_fleet_bun_install_contract.py (single version
+  source + frozen lockfile across all workflows)
 - Re-dispatch ordering (bun re-dispatch must precede gh pr close)
 - PR_BASE recovery (gh pr view --json baseRefName must appear in conflict path)
 - Author filter on fleet-dispatch.yml (Phase 2a) must use login equality only
@@ -35,8 +36,6 @@ import yaml
 WORKFLOW_PATH = Path(".github/workflows/fleet-merge.yml")
 DISPATCH_PATH = Path(".github/workflows/fleet-dispatch.yml")
 COPILOT_SETUP_PATH = Path(".github/workflows/copilot-setup-steps.yml")
-
-BUN_PINNED_VERSION = "1.3.1"
 
 
 def _collect_run_blocks(workflow: dict) -> list[str]:
@@ -1003,84 +1002,6 @@ class TestFleetDispatchInjectionGuard(_AssertMixin):
         self.assertIn("::warning", run)
         self.assertIn("Issue #310", run)
         self.assertIn("Layer 6", run)
-
-
-class TestBunVersionPin(_AssertMixin):
-    """Assert bun-version is pinned to a specific version (not 'latest') across
-    all workflow files that install bun. Issue #130.
-
-    'latest' was replaced with a pinned version in afb1035 — this test prevents
-    silent regression to an unpinned version.
-    """
-
-    # fleet-dispatch.yml (Phase 2a) no longer installs bun — that moved to
-    # fleet-dispatch-after-merge.yml (Phase 2b) as part of the Layer 4 fix.
-    BUN_WORKFLOW_PATHS = [
-        Path(".github/workflows/fleet-merge.yml"),
-        Path(".github/workflows/fleet-dispatch-after-merge.yml"),
-        Path(".github/workflows/copilot-setup-steps.yml"),
-    ]
-
-    def _load(self, path: Path) -> tuple[str, dict]:
-        self.assertTrue(path.exists(), f"Missing: {path}")
-        text = path.read_text(encoding="utf-8")
-        return text, yaml.safe_load(text)
-
-    def _bun_setup_steps(self, workflow: dict) -> list[dict]:
-        """Collect all oven-sh/setup-bun steps from any job."""
-        steps = []
-        for job in workflow.get("jobs", {}).values():
-            for step in job.get("steps", []):
-                uses = step.get("uses", "")
-                if "setup-bun" in uses:
-                    steps.append(step)
-        return steps
-
-    def test_bun_version_pinned_not_latest_in_fleet_merge(self) -> None:
-        """fleet-merge.yml must pin bun-version to a specific version, not 'latest'."""
-        _, wf = self._load(Path(".github/workflows/fleet-merge.yml"))
-        steps = self._bun_setup_steps(wf)
-        self.assertTrue(steps, "fleet-merge.yml must have at least one setup-bun step")
-        for step in steps:
-            bun_ver = step.get("with", {}).get("bun-version", "")
-            self.assertEqual(
-                bun_ver,
-                BUN_PINNED_VERSION,
-                f"fleet-merge.yml: bun-version must be '{BUN_PINNED_VERSION}', got '{bun_ver}'",
-            )
-
-    def test_bun_version_pinned_not_latest_in_fleet_dispatch_after_merge(self) -> None:
-        """fleet-dispatch-after-merge.yml must pin bun-version to a specific version, not 'latest'.
-
-        Replaces the prior test against fleet-dispatch.yml — Phase 2a no longer
-        installs bun, the bun install + fleet-dispatch.ts steps moved to Phase 2b
-        (this workflow) as part of the Layer 4 fix.
-        """
-        _, wf = self._load(Path(".github/workflows/fleet-dispatch-after-merge.yml"))
-        steps = self._bun_setup_steps(wf)
-        self.assertTrue(
-            steps,
-            "fleet-dispatch-after-merge.yml must have at least one setup-bun step "
-            "(it owns the bun install + fleet-dispatch.ts invocation post-merge)",
-        )
-        for step in steps:
-            bun_ver = step.get("with", {}).get("bun-version", "")
-            self.assertEqual(
-                bun_ver,
-                BUN_PINNED_VERSION,
-                f"fleet-dispatch-after-merge.yml: bun-version must be '{BUN_PINNED_VERSION}', got '{bun_ver}'",
-            )
-
-    def test_bun_version_pinned_not_latest_in_copilot_setup(self) -> None:
-        """copilot-setup-steps.yml must pin bun-version to a specific version, not 'latest'."""
-        _, wf = self._load(COPILOT_SETUP_PATH)
-        for step in self._bun_setup_steps(wf):
-            bun_ver = step.get("with", {}).get("bun-version", "")
-            self.assertEqual(
-                bun_ver,
-                BUN_PINNED_VERSION,
-                f"copilot-setup-steps.yml: bun-version must be '{BUN_PINNED_VERSION}', got '{bun_ver}'",
-            )
 
 
 class TestCopilotSetupFleetValidation(_AssertMixin):
