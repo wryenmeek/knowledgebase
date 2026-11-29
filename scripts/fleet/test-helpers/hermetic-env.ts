@@ -18,6 +18,12 @@ export const DUMMY_CREDENTIALS: Readonly<EnvRecord> = Object.freeze({
   GH_TOKEN: "hermetic-test-gh-token", // pragma: allowlist secret
 });
 
+/**
+ * Env names treated as credentials. Inherited matches are blanked (or set
+ * to a {@link DUMMY_CREDENTIALS} value) so tests never see host secrets.
+ */
+export const SECRET_ENV_NAME_PATTERN: RegExp = /(TOKEN|KEY|SECRET|PRIVATE)/i;
+
 const GIT_CONFIG_OVERRIDES: ReadonlyArray<readonly [string, string]> = [
   ["commit.gpgsign", "false"],
   ["tag.gpgsign", "false"],
@@ -45,9 +51,15 @@ export function hermeticGitEnv(): EnvRecord {
 }
 
 /**
- * Build a child-process env from `base` (default: `process.env`) with all
- * inherited `GIT_*` variables stripped, hermetic git settings and dummy
- * credentials applied, then caller `overrides` layered on top (`undefined` deletes a key).
+ * Build a child-process env from `base` (default: `process.env`):
+ * inherited `GIT_*` variables are dropped, inherited credential-like names
+ * ({@link SECRET_ENV_NAME_PATTERN}) are blanked, then hermetic git settings,
+ * {@link DUMMY_CREDENTIALS}, and caller `overrides` are applied.
+ *
+ * An `undefined` override blanks the key (`""`) rather than deleting it:
+ * a child Bun auto-loads `.env` from its cwd and fills only *absent* keys,
+ * so deletion would let a real `scripts/fleet/.env` credential leak in.
+ * Fleet code treats blank values as missing.
  */
 export function hermeticEnv(
   overrides: Readonly<Record<string, string | undefined>> = {},
@@ -59,15 +71,11 @@ export function hermeticEnv(
     // Drop every inherited GIT_* (GIT_DIR/GIT_INDEX_FILE from git hooks,
     // GIT_CONFIG_COUNT/KEY_n host overrides such as commit.gpgsign=true).
     if (key.startsWith("GIT_")) continue;
-    env[key] = value;
+    env[key] = SECRET_ENV_NAME_PATTERN.test(key) ? "" : value;
   }
   Object.assign(env, hermeticGitEnv(), DUMMY_CREDENTIALS);
   for (const [key, value] of Object.entries(overrides)) {
-    if (value === undefined) {
-      delete env[key];
-    } else {
-      env[key] = value;
-    }
+    env[key] = value ?? "";
   }
   return env;
 }
