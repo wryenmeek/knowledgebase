@@ -278,23 +278,33 @@ part of that transition (tracked in Issue #364 CODEOWNERS evaluation).
 
 ### What changed
 
-`scripts/fleet/package.json` and `scripts/fleet/bun.lock` are now sensitive
-paths. They were added to `scripts/kb/contracts.py::SENSITIVE_PATHS`,
+Four Fleet dependency files are now sensitive paths: `scripts/fleet/package.json`,
+`scripts/fleet/bun.lock`, `scripts/fleet/bunfig.toml`, and `scripts/fleet/.npmrc`.
+They were added to `scripts/kb/contracts.py::SENSITIVE_PATHS`,
 `.github/CODEOWNERS`, and the `sensitive paths` glossary entry in `CONTEXT.md`.
-Commit-scope-check gate B accepts the `fleet` or `deps` token for these paths.
+
+Commit-scope-check gate B flags a PR that touches any of them unless the PR
+title or body first line contains the `deps` token. `fleet` is deliberately not
+accepted: it is the conventional-commit scope on most Fleet PRs, so it would
+mark dependency changes as acknowledged when the author did not mention them.
+Gate B only checks that the author named the surface. It does not review the
+dependency change.
+
 The same change maps `.github/actions/` (added by the first Amendment) to the
-`actions` token. Before this, gate B had no acknowledgement token for that path,
-so any PR touching it could never pass.
+`actions` token. Before this, gate B had no token for that path, so any PR
+touching it could never pass.
 
 ### Why
 
-The Fleet workflows install dependencies from this manifest and lockfile, then
-run the code in steps that hold Jules and fleet-orchestrator credentials. A PR
-that changes a dependency version, adds a package, or rewrites a resolved
-lockfile URL or integrity hash changes the code that runs with those secrets.
-That is the same secret-handling trust boundary as `.github/workflows/**` and
-`.github/actions/**`, so these files get the same CODEOWNERS notification and
-gate B acknowledgement.
+The Fleet workflows run `bun install` in `scripts/fleet/` and then run steps
+that hold Jules and fleet-orchestrator credentials. The manifest and lockfile
+decide which package versions and resolved URLs are installed. `bunfig.toml`
+and `.npmrc` can change the registry, install scripts, or preloaded code. A
+change to any of them changes the code that runs with those secrets. That is
+the same secret-handling trust boundary as `.github/workflows/**` and
+`.github/actions/**`, so these files get the same advisory CODEOWNERS
+notification and gate B flag. Neither control blocks a merge: the operator's
+HITL review is still the actual defense.
 
 ### What didn't change
 
@@ -308,7 +318,7 @@ gate B acknowledgement.
 - Issue #310 — Fleet Phase 2a auto-merge GitHub App token (resolves)
 - Issue #311 — Fleet dispatch tracker comment permission gap (resolves)
 - Issue #385 — Extract fleet-orchestrator App token mint into composite action (Amendment trigger)
-- Issue #820 — Fleet dependency manifest and lockfile as sensitive paths (Amendment 2 trigger)
+- Issue #820 — Fleet dependency files as sensitive paths (Amendment 2 trigger)
 - ADR-019 — Fleet Jules orchestration (extended)
 - PR #378 — Initial diagnostic shipment (corrected by this ADR)
 - PR #397 — Composite action extraction + Amendment governance surface updates

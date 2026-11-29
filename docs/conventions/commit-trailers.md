@@ -120,7 +120,7 @@ title or body first line to name the surface.
 | `pre-commit` | `.pre-commit-config.yaml` |
 | `actions` | `.github/actions/` |
 | `jules` | `.jules/bolt.md`, `.jules/sentinel.md` |
-| `fleet` or `deps` | `scripts/fleet/package.json`, `scripts/fleet/bun.lock` |
+| `deps` | `scripts/fleet/package.json`, `scripts/fleet/bun.lock`, `scripts/fleet/bunfig.toml`, `scripts/fleet/.npmrc` |
 
 **Example:** A PR touching `wiki/` needs the word `wiki` (as a whole word) in
 its title or body first line.

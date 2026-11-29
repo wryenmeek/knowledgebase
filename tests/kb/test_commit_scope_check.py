@@ -137,10 +137,15 @@ def test_gate_b(
         ("fix: routine cleanup", [".jules/bolt.md"], False),
         ("fix: routine cleanup", [".jules/sentinel.md"], False),
         # Issue #820: Fleet dependency manifest and lockfile.
-        ("chore(deps): bump sdk in /scripts/fleet", ["scripts/fleet/bun.lock"], True),
-        ("fleet: pin jules sdk", ["scripts/fleet/package.json"], True),
-        ("fix: routine cleanup", ["scripts/fleet/package.json"], False),
-        ("fix: routine cleanup", ["scripts/fleet/bun.lock"], False),
+        # Only ``deps`` acknowledges them; the ``fleet`` commit scope must not.
+        ("chore(deps): bump", ["scripts/fleet/bun.lock"], True),
+        ("chore(deps): pin jules sdk", ["scripts/fleet/package.json"], True),
+        ("chore(deps): set registry", ["scripts/fleet/.npmrc"], True),
+        ("chore(deps): tune install", ["scripts/fleet/bunfig.toml"], True),
+        ("fix(fleet): tweak merge", ["scripts/fleet/bun.lock"], False),
+        ("fix(fleet): tweak merge", ["scripts/fleet/package.json"], False),
+        ("fix(fleet): tweak merge", ["scripts/fleet/.npmrc"], False),
+        ("fix(fleet): tweak merge", ["scripts/fleet/bunfig.toml"], False),
         ("ci(actions): harden token composite", [".github/actions/x/action.yml"], True),
         ("fix: routine cleanup", [".github/actions/x/action.yml"], False),
         # ``Wikipedia`` must NOT match ``wiki`` (word-boundary enforcement).
@@ -176,7 +181,6 @@ def test_gate_b_token_set_is_pinned() -> None:
         "workflows",
         "pre-commit",
         "jules",
-        "fleet",
         "deps",
         "actions",
     })
@@ -202,7 +206,13 @@ def test_gate_b_jules_memory_paths_repro() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["scripts/fleet/package.json", "scripts/fleet/bun.lock"]
+    "path",
+    [
+        "scripts/fleet/package.json",
+        "scripts/fleet/bun.lock",
+        "scripts/fleet/bunfig.toml",
+        "scripts/fleet/.npmrc",
+    ],
 )
 def test_gate_b_flags_fleet_dependency_files(path: str) -> None:
     """Issue #820: Fleet dependency files are sensitive and acknowledgeable."""
@@ -211,7 +221,7 @@ def test_gate_b_flags_fleet_dependency_files(path: str) -> None:
     assert path in SENSITIVE_PATHS
     passed, errors = check_gate_b("fix: routine cleanup", "", [path])
     assert passed is False
-    assert any("fleet" in e and "deps" in e for e in errors), errors
+    assert any("Add one of: deps." in e for e in errors), errors
 
 
 def test_every_sensitive_path_has_gate_b_tokens() -> None:
@@ -225,6 +235,16 @@ def test_every_sensitive_path_has_gate_b_tokens() -> None:
     assert not unmapped, f"SENSITIVE_PATHS without gate B tokens: {unmapped}"
     for path, tokens in _PATH_TO_TOKENS.items():
         assert set(tokens) <= GATE_B_TOKENS, (path, tokens)
+
+
+def test_every_gate_b_mapping_is_a_sensitive_path() -> None:
+    """_PATH_TO_TOKENS must not map paths that are absent from SENSITIVE_PATHS."""
+    from scripts.kb.contracts import SENSITIVE_PATHS  # noqa: PLC0415
+    from scripts.validation.check_commit_scope import (  # noqa: PLC0415
+        _PATH_TO_TOKENS,
+    )
+
+    assert set(_PATH_TO_TOKENS) <= set(SENSITIVE_PATHS)
 
 
 # ---------------------------------------------------------------------------

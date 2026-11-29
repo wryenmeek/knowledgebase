@@ -128,6 +128,8 @@ SENSITIVE_PATHS: tuple[str, ...] = (
     ".jules/sentinel.md",
     "scripts/fleet/package.json",
     "scripts/fleet/bun.lock",
+    "scripts/fleet/bunfig.toml",
+    "scripts/fleet/.npmrc",
 )
 
 # ADR-029 pytest migration ratchet. Decrement after each unittest-to-pytest
