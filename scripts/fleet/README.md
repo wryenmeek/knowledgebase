@@ -156,7 +156,7 @@ Fleet is orthogonal to the Python write-surface matrix. Fleet-produced PRs re-en
 ## Build verification
 
 ```bash
-bun build fleet-analyze.ts fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-submit-prs.ts resolve-task-prompt.ts --target bun --outdir dist
+bun build fleet-analyze.ts fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-submit-prs.ts resolve-task-prompt.ts redispatch-task.ts --target bun --outdir dist
 ```
 
 Run this after every TypeScript edit. `pytest` passing does **not** mean TypeScript is clean.
@@ -178,6 +178,7 @@ Run this after every TypeScript edit. `pytest` passing does **not** mean TypeScr
 | `fleet-dispatch.ts` | `bun dispatch` | 2 | Parallel Jules dispatch |
 | `fleet-merge.ts` | `bun merge` | 3 | Ordered merge with re-dispatch |
 | `resolve-task-prompt.ts` | — | 3 | Read-only sessionId → task prompt lookup for `fleet-merge.yml` conflict recovery |
+| `redispatch-task.ts` | — | 3 | `fleet-merge.yml` conflict re-dispatch: resolve prompt, `jules.run`, record the new session on `fleet-state` |
 | `jules-account-probe.ts` | — | ops | Read-only Jules account health diagnostic |
 | `archive-stale-sessions.ts` | — | ops | Bulk-archive stale/zombie sessions |
 

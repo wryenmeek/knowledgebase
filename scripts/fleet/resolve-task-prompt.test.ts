@@ -36,6 +36,7 @@ describe("resolveTaskPromptForSession (#812)", () => {
           taskId: "task-two",
           prompt: "Fix issue #2 from main",
           source: `origin/fleet-state:.fleet/${DATE}/sessions.json`,
+          sessions: [{ taskId: "task-two", sessionId: "sess-2" }],
         });
       }
     );

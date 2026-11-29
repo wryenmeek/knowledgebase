@@ -284,10 +284,10 @@ class TestFleetMergeWorkflowContract(_AssertMixin):
         )
 
     def test_bun_redispatch_uses_env_var_not_inline_expression(self) -> None:
-        """bun -e re-dispatch must use process.env.JULES_BASE_BRANCH, not a literal."""
-        self.assertIn("process.env.JULES_BASE_BRANCH", self.workflow_text)
-        # Ensure no baseBranch literal string remains (either 'main' hardcode or
-        # shell-var interpolation '${BASE_BRANCH}' inside a JS string)
+        """Re-dispatch must pass the base branch via env to the typed CLI (#823)."""
+        self.assertIn('JULES_BASE_BRANCH="$BASE_BRANCH"', self.workflow_text)
+        self.assertIn('JULES_BASE_BRANCH="$PR_BASE"', self.workflow_text)
+        self.assertNotIn("bun -e", self.workflow_text)
         self.assertNotIn("baseBranch: 'main'", self.workflow_text)
         self.assertNotIn("baseBranch: '${BASE_BRANCH}'", self.workflow_text)
 
@@ -821,26 +821,29 @@ class TestFleetMergeWorkflowContract(_AssertMixin):
     # ── Re-dispatch ordering ─────────────────────────────────────────────────
 
     def test_pr_close_happens_after_redispatch(self) -> None:
-        """gh pr close must appear after bun -e re-dispatch in every conflict step.
+        """gh pr close must follow the redispatch CLI in every conflict step.
 
-        If bun fails after gh pr close, set -e exits and the task is permanently
-        lost (PR gone, new one never created). Fix: re-dispatch first, only close
-        the PR once the SDK call has succeeded.
+        redispatch-task.ts starts the new Jules session and records it in
+        fleet-state (#823); if either fails, set -e exits before the close, so
+        the original PR stays open and the task is never lost.
         """
+        redispatch = "bun scripts/fleet/redispatch-task.ts"
+        checked = 0
         for job_name in ("merge-on-ci-pass", "manual-sweep"):
             job = self.workflow["jobs"][job_name]
             for i, step in enumerate(job.get("steps", [])):
                 run_val = step.get("run", "")
-                if "bun -e" not in run_val or "gh pr close" not in run_val:
+                if "gh pr close" not in run_val:
                     continue
-                bun_pos = run_val.find("bun -e")
-                close_pos = run_val.find("gh pr close")
+                checked += 1
+                self.assertIn(redispatch, run_val)
                 self.assertGreater(
-                    close_pos,
-                    bun_pos,
+                    run_val.find("gh pr close"),
+                    run_val.find(redispatch),
                     f"{job_name} step[{i}] ({step.get('name', '?')}): "
-                    f"gh pr close must appear after bun -e re-dispatch",
+                    f"gh pr close must appear after the redispatch CLI",
                 )
+        self.assertEqual(checked, 2)
 
 
 class TestFleetDispatchInjectionGuard(_AssertMixin):
@@ -1150,12 +1153,12 @@ class TestFleetMergePRBaseRecovery(_AssertMixin):
         self.workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
 
     def _conflict_run_blocks(self) -> list[str]:
-        """Return run: blocks from steps that contain both bun -e and gh pr close."""
+        """Return run: blocks from steps that contain both the redispatch CLI and gh pr close."""
         blocks = []
         for job in self.workflow.get("jobs", {}).values():
             for step in job.get("steps", []):
                 run_val = step.get("run", "")
-                if "bun -e" in run_val and "gh pr close" in run_val:
+                if "bun scripts/fleet/redispatch-task.ts" in run_val and "gh pr close" in run_val:
                     blocks.append(run_val)
         return blocks
 
@@ -1165,7 +1168,7 @@ class TestFleetMergePRBaseRecovery(_AssertMixin):
         job = self.workflow.get("jobs", {}).get("merge-on-ci-pass", {})
         for step in job.get("steps", []):
             run_val = step.get("run", "")
-            if "bun -e" in run_val and "gh pr close" in run_val:
+            if "bun scripts/fleet/redispatch-task.ts" in run_val and "gh pr close" in run_val:
                 blocks.append(run_val)
         return blocks
 
@@ -1180,7 +1183,7 @@ class TestFleetMergePRBaseRecovery(_AssertMixin):
         conflict_blocks = self._merge_on_ci_pass_conflict_blocks()
         self.assertTrue(
             conflict_blocks,
-            "Expected at least one conflict-path step (containing bun -e and gh pr close) in merge-on-ci-pass",
+            "Expected at least one conflict-path step (containing the redispatch CLI and gh pr close) in merge-on-ci-pass",
         )
         for block in conflict_blocks:
             self.assertIn(

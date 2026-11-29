@@ -35,6 +35,7 @@ import {
   createGitRunner,
   fetchFleetState,
   readFleetSessions,
+  type FleetSessionMapping,
   type GitRunner,
 } from "./github/fleet-state.js";
 
@@ -48,6 +49,8 @@ export interface ResolvedTaskPrompt {
   taskId: string;
   prompt: string;
   source: string;
+  /** Full mapping the session was found in (seeds fleet-state on redispatch, #823). */
+  sessions: FleetSessionMapping[];
 }
 
 export interface ResolveTaskPromptOptions {
@@ -120,7 +123,7 @@ export function resolveTaskPromptForSession(
         warn(`Warning: task "${entry.taskId}" mapped from ${mapping.source} has no prompt in ${fleetDate}/issue_tasks.json.`);
         return null;
       }
-      return { fleetDate, taskId: entry.taskId, prompt, source: mapping.source };
+      return { fleetDate, taskId: entry.taskId, prompt, source: mapping.source, sessions: mapping.sessions };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       warn(`Warning: skipping fleet date ${fleetDate}: ${detail}`);

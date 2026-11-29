@@ -1,24 +1,27 @@
-"""Conflict-recovery prompt lookup in `.github/workflows/fleet-merge.yml` (#812).
+"""Conflict-recovery re-dispatch in `.github/workflows/fleet-merge.yml` (#812, #823).
 
-Both conflict-recovery blocks must resolve the sessionId -> taskId mapping
-through the shared fleet-state reader (`scripts/fleet/resolve-task-prompt.ts`,
-which wraps `scripts/fleet/github/fleet-state.ts`) instead of reading the
-local `sessions.json` of whatever `.fleet/` directory sorts last. CI checkouts
-of main never carry live-date mappings; #809 persists them only to the
-unprotected `fleet-state` branch.
+Both conflict-recovery blocks delegate to `scripts/fleet/redispatch-task.ts`,
+which resolves the sessionId -> taskId mapping through the shared fleet-state
+reader (`scripts/fleet/resolve-task-prompt.ts` wrapping
+`scripts/fleet/github/fleet-state.ts`), runs `jules.run`, and records the new
+session in `.fleet/<date>/sessions.json` on the unprotected `fleet-state`
+branch (never `main`) before the workflow closes the original PR.
 
 The behavioral scenarios execute the real "Update branch and merge" and
-"Merge all fleet PRs with passing CI" steps in a fixture repo with a stub `gh`
-and a `bun` wrapper that records the re-dispatch prompt instead of calling
-Jules. They need a real `bun`; CI-2 installs it, so a missing `bun` fails the
-test when `CI` is set and only skips on local machines.
+"Merge all fleet PRs with passing CI" steps in a fixture repo (bare origin +
+clone) with a stub `gh` and a stub `@google/jules-sdk` module that records the
+re-dispatch prompt instead of calling Jules. They need a real `bun`; CI-2
+installs it, so a missing `bun` fails the test when `CI` is set and only skips
+on local machines.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -34,25 +37,33 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "fleet-merge.yml"
 MERGE_STEP = "Update branch and merge"
 SWEEP_STEP = "Merge all fleet PRs with passing CI"
-RESOLVER_CALL = (
-    'TASK_PROMPT=$(FLEET_SESSION_ID="$SESSION_ID" bun scripts/fleet/resolve-task-prompt.ts)'
-    " || RESOLVE_RC=$?"
-)
-RESOLVER_WARNING = "::warning::resolve-task-prompt.ts exited"
-RESOLVER_FILES = (
+REDISPATCH_CALL = "bun scripts/fleet/redispatch-task.ts"
+REDISPATCH_FILES = (
+    "scripts/fleet/redispatch-task.ts",
     "scripts/fleet/resolve-task-prompt.ts",
     "scripts/fleet/github/fleet-state.ts",
     "scripts/fleet/github/fleet-paths.ts",
 )
 
 DATE = "2026_06_20"
+SESSIONS_REL = f".fleet/{DATE}/sessions.json"
 SESSION_ID = "sess12345"
+NEW_SESSION_ID = "sessNew42"
 ISSUE_TASKS = '{"tasks": [{"id": "task-one", "prompt": "Original prompt from main"}]}'
 PR_BODY = (
     "Fix things.\n\n"
     f"*PR created automatically by Jules for task [{SESSION_ID}]"
     f"(https://jules.google.com/task/{SESSION_ID}) started by @owner*"
 )
+JULES_SDK_STUB = f"""import fs from "node:fs";
+export const jules = {{
+  async run(request) {{
+    if (process.env.JULES_STUB_FAIL) throw new Error("stub jules failure");
+    fs.writeFileSync(process.env.JULES_STUB_PROMPT_FILE, request.prompt);
+    return {{ id: "{NEW_SESSION_ID}" }};
+  }},
+}};
+"""
 
 
 def _bun_binary() -> str | None:
@@ -72,18 +83,32 @@ def _step_run(step_name: str) -> str:
     raise AssertionError(f"step {step_name!r} not found")
 
 
-@pytest.mark.parametrize("step_name", [MERGE_STEP, SWEEP_STEP])
-def test_conflict_recovery_uses_shared_fleet_state_reader(step_name: str) -> None:
-    run = _step_run(step_name)
+def _step_env(step_name: str) -> dict[str, str]:
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            if step.get("name") == step_name:
+                return step.get("env", {})
+    raise AssertionError(f"step {step_name!r} not found")
 
-    assert RESOLVER_CALL in run
-    assert RESOLVER_WARNING in run
-    assert "| head -n1 || true)" in run, "only the first Jules task URL may be used"
-    assert "find .fleet" not in run
-    code = [line for line in run.splitlines() if not line.lstrip().startswith("#")]
-    assert not any("sessions.json" in line for line in code)
-    assert run.index(RESOLVER_CALL) < run.index("gh pr close")
-    assert "TASK_PROMPT=$(gh pr view" in run, "PR-body fallback must remain"
+
+STEPS = pytest.mark.parametrize("step_name", [MERGE_STEP, SWEEP_STEP])
+
+
+@STEPS
+def test_conflict_recovery_delegates_to_redispatch_cli(step_name: str) -> None:
+    run = _step_run(step_name)
+    code = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+
+    assert REDISPATCH_CALL in code
+    assert "bun -e" not in code, "inline re-dispatch must not record sessions out of band"
+    assert "jules.run" not in code
+    assert "${{" not in code, "workflow expressions must be routed through env:"
+    assert "| head -n1 || true)" in code, "only the first Jules task URL may be used"
+    assert 'FLEET_FALLBACK_PROMPT="$PR_BODY"' in code, "PR-body fallback must remain"
+    assert "sessions.json" not in code
+    assert code.index(REDISPATCH_CALL) < code.index("gh pr close")
+    assert _step_env(step_name)["JULES_API_KEY"] == "${{ secrets.JULES_API_KEY }}"
 
 
 def _write_executable(path: Path, body: str) -> None:
@@ -95,7 +120,7 @@ def _prepare(
     tmp_path: Path,
     fleet_state_sessions: str | None,
     *,
-    resolver_files: tuple[str, ...] = RESOLVER_FILES,
+    local_sessions: str | None = None,
 ) -> tuple[Path, dict[str, str], Path]:
     bun = _bun_binary()
     if bun is None:
@@ -105,17 +130,24 @@ def _prepare(
 
     branches = {"main": {f".fleet/{DATE}/issue_tasks.json": ISSUE_TASKS}}
     if fleet_state_sessions is not None:
-        branches["fleet-state"] = {f".fleet/{DATE}/sessions.json": fleet_state_sessions}
+        branches["fleet-state"] = {SESSIONS_REL: fleet_state_sessions}
     repo = build_fixture_repo(tmp_path, branches=branches)
-    for rel in resolver_files:
+    for rel in REDISPATCH_FILES:
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / rel, target)
+    sdk = repo / "scripts" / "fleet" / "node_modules" / "@google" / "jules-sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "package.json").write_text(
+        '{"name": "@google/jules-sdk", "type": "module", "main": "index.js"}', encoding="utf-8"
+    )
+    (sdk / "index.js").write_text(JULES_SDK_STUB, encoding="utf-8")
+    if local_sessions is not None:
+        (repo / SESSIONS_REL).write_text(local_sessions, encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
-    prompt_file = tmp_path / "prompt.txt"
     body_file = tmp_path / "body.txt"
     body_file.write_text(PR_BODY, encoding="utf-8")
     _write_executable(
@@ -134,11 +166,7 @@ esac
     _write_executable(
         bin_dir / "bun",
         f"""#!/usr/bin/env bash
-if [ "${{1:-}}" = "-e" ]; then
-  echo "bun -e" >> "{log}"
-  printf '%s' "$TASK_PROMPT" > "{prompt_file}"
-  exit 0
-fi
+echo "bun $*" >> "{log}"
 exec "{bun}" "$@"
 """,
     )
@@ -148,6 +176,7 @@ exec "{bun}" "$@"
         "REPO": "owner/repo",
         "REPO_OWNER": "owner",
         "INPUT_BASE_BRANCH": "main",
+        "JULES_STUB_PROMPT_FILE": str(tmp_path / "prompt.txt"),
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "commit.gpgsign",
         "GIT_CONFIG_VALUE_0": "false",
@@ -160,36 +189,48 @@ def _run_step(step_name: str, repo: Path, env: dict[str, str]):
     return run_step(script, env=env, cwd=repo, timeout=60)
 
 
+def _calls(root: Path) -> list[str]:
+    return (root / "calls.log").read_text(encoding="utf-8").splitlines()
+
+
 def _assert_redispatched_before_close(root: Path) -> None:
-    calls = (root / "calls.log").read_text(encoding="utf-8").splitlines()
-    assert calls.index("bun -e") < next(i for i, c in enumerate(calls) if c.startswith("gh pr close"))
+    calls = _calls(root)
+    assert calls.index(REDISPATCH_CALL) < next(i for i, c in enumerate(calls) if c.startswith("gh pr close"))
 
 
-def _assert_resolver_ran_cleanly(stderr: str) -> None:
-    assert "Cannot find module" not in stderr
-    assert "error:" not in stderr.lower()
-    assert RESOLVER_WARNING not in stderr
-
-
-STEPS = pytest.mark.parametrize("step_name", [MERGE_STEP, SWEEP_STEP])
+def _origin_show(root: Path, spec: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "--git-dir", str(root / "origin.git"), "show", spec],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+    )
+    return proc.stdout if proc.returncode == 0 else None
 
 
 @STEPS
-def test_conflict_recovery_redispatches_prompt_mapped_on_fleet_state(
+def test_conflict_recovery_redispatches_mapped_prompt_and_records_session(
     tmp_path: Path, step_name: str
 ) -> None:
     repo, env, root = _prepare(
-        tmp_path, f'[{{"taskId": "task-one", "sessionId": "{SESSION_ID}"}}]'
+        tmp_path,
+        json.dumps([{"taskId": "task-one", "sessionId": SESSION_ID}, {"taskId": "t2", "sessionId": "s2"}]),
     )
-    assert not (repo / ".fleet" / DATE / "sessions.json").exists()
+    assert not (repo / SESSIONS_REL).exists()
+    main_before = _origin_show(root, "main")
 
     result = _run_step(step_name, repo, env)
 
     assert result.returncode == 0, result.stderr
     assert (root / "prompt.txt").read_text(encoding="utf-8") == "Original prompt from main"
+    assert f"via origin/fleet-state:{SESSIONS_REL}" in result.stdout
+    assert json.loads(_origin_show(root, f"fleet-state:{SESSIONS_REL}") or "null") == [
+        {"taskId": "task-one", "sessionId": NEW_SESSION_ID},
+        {"taskId": "t2", "sessionId": "s2"},
+    ]
+    assert _origin_show(root, "main") == main_before, "main must never be written"
     _assert_redispatched_before_close(root)
-    assert f"via origin/fleet-state:.fleet/{DATE}/sessions.json" in result.stderr
-    _assert_resolver_ran_cleanly(result.stderr)
 
 
 @STEPS
@@ -197,13 +238,14 @@ def test_conflict_recovery_falls_back_to_pr_body_when_session_unmapped(
     tmp_path: Path, step_name: str
 ) -> None:
     repo, env, root = _prepare(tmp_path, '[{"taskId": "task-one", "sessionId": "other"}]')
+    tip_before = _origin_show(root, "fleet-state")
 
     result = _run_step(step_name, repo, env)
 
     assert result.returncode == 0, result.stderr
     assert (root / "prompt.txt").read_text(encoding="utf-8") == PR_BODY
-    assert f"No task prompt mapped for session {SESSION_ID}" in result.stderr
-    _assert_resolver_ran_cleanly(result.stderr)
+    assert f"new session {NEW_SESSION_ID} is not recorded in fleet-state" in result.stdout
+    assert _origin_show(root, "fleet-state") == tip_before
     _assert_redispatched_before_close(root)
 
 
@@ -218,25 +260,40 @@ def test_conflict_recovery_falls_back_when_fleet_state_branch_missing(
     assert result.returncode == 0, result.stderr
     assert (root / "prompt.txt").read_text(encoding="utf-8") == PR_BODY
     assert "could not fetch origin/fleet-state" in result.stderr
-    assert f"No task prompt mapped for session {SESSION_ID}" in result.stderr
     assert "Cannot find module" not in result.stderr
-    assert RESOLVER_WARNING not in result.stdout
+    _assert_redispatched_before_close(root)
 
 
 @STEPS
-def test_conflict_recovery_warns_and_falls_back_when_resolver_fails(
+def test_conflict_recovery_keeps_pr_open_when_persist_fails(
     tmp_path: Path, step_name: str
 ) -> None:
-    broken = tuple(rel for rel in RESOLVER_FILES if not rel.endswith("fleet-paths.ts"))
+    # Mapped locally, but there is no fleet-state branch to persist the new
+    # session to: the step must fail and never close the original PR.
     repo, env, root = _prepare(
         tmp_path,
-        f'[{{"taskId": "task-one", "sessionId": "{SESSION_ID}"}}]',
-        resolver_files=broken,
+        None,
+        local_sessions=json.dumps([{"taskId": "task-one", "sessionId": SESSION_ID}]),
     )
 
     result = _run_step(step_name, repo, env)
 
-    assert result.returncode == 0, result.stderr
-    assert RESOLVER_WARNING in result.stdout
-    assert (root / "prompt.txt").read_text(encoding="utf-8") == PR_BODY
-    _assert_redispatched_before_close(root)
+    assert result.returncode != 0
+    assert (root / "prompt.txt").read_text(encoding="utf-8") == "Original prompt from main"
+    assert f"::error::New Jules session {NEW_SESSION_ID}" in result.stdout
+    assert not any(c.startswith("gh pr close") for c in _calls(root))
+
+
+@STEPS
+def test_conflict_recovery_keeps_pr_open_when_dispatch_fails(
+    tmp_path: Path, step_name: str
+) -> None:
+    repo, env, root = _prepare(tmp_path, json.dumps([{"taskId": "task-one", "sessionId": SESSION_ID}]))
+    tip_before = _origin_show(root, "fleet-state")
+
+    result = _run_step(step_name, repo, {**env, "JULES_STUB_FAIL": "1"})
+
+    assert result.returncode != 0
+    assert "stub jules failure" in result.stderr
+    assert _origin_show(root, "fleet-state") == tip_before
+    assert not any(c.startswith("gh pr close") for c in _calls(root))
