@@ -15,6 +15,7 @@ import {
   testGitRunner,
   withFleetGitFixture,
 } from "./fleet-git-fixture.test-helper.ts";
+import { hermeticEnv } from "../test-helpers/hermetic-env";
 
 const TEST_WORKDIR_ROOT = path.resolve(import.meta.dir, "..", ".test-workdirs");
 const DATE = "2026_06_20";
@@ -142,7 +143,7 @@ describe("readFleetSessions", () => {
   test("reads through a real git remote whose fetch refspec is narrowed to main", () => {
     withTempDir("fleet-state-git", (dir) => {
       const sh = (cwd: string, ...args: string[]) =>
-        execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+        execFileSync("git", args, { cwd, env: hermeticEnv(), encoding: "utf8", stdio: "pipe" });
       const env = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
       const origin = path.join(dir, "origin.git");
       const seed = path.join(dir, "seed");

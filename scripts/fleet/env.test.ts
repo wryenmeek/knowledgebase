@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { hermeticEnv } from "./test-helpers/hermetic-env";
 
 interface SpawnResult {
   readonly exitCode: number;
@@ -16,14 +17,7 @@ function runEnvScript(
   code: string,
   envUpdates: Partial<Record<FleetEnvKey, string | undefined>>
 ): SpawnResult {
-  const mergedEnv = { ...process.env } as Record<string, string>;
-  for (const [key, value] of Object.entries(envUpdates)) {
-    if (value === undefined) {
-      delete mergedEnv[key];
-      continue;
-    }
-    mergedEnv[key] = value;
-  }
+  const mergedEnv = hermeticEnv(envUpdates);
 
   const result = Bun.spawnSync({
     cmd: [process.execPath, "--eval", code],

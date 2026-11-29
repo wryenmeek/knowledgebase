@@ -10,6 +10,7 @@ import {
   buildPreMergeSanityPromptBlock,
   preMergeSanityCheck,
 } from "./preMergeSanityCheck.js";
+import { BUN_EXECUTABLE, hermeticEnv } from "./test-helpers/hermetic-env";
 
 const SCRATCH_ROOT = path.join(import.meta.dir, ".test-scratch", "pre-merge-sanity");
 const ORIGINAL_CWD = process.cwd();
@@ -18,6 +19,7 @@ let fixtureCounter = 0;
 function runGit(repo: string, ...args: string[]): void {
   const result = spawnSync("git", args, {
     cwd: repo,
+    env: hermeticEnv(),
     encoding: "utf8",
   });
   if (result.status !== 0) {
@@ -111,10 +113,11 @@ describe("preMergeSanityCheck", () => {
     writeFileSync(ignoredTarget, "# ignored planning artifact\n");
 
     const result = spawnSync(
-      "bun",
+      BUN_EXECUTABLE,
       [path.join(import.meta.dir, "preMergeSanityCheck.ts"), "--expected", expectedPath],
       {
         cwd: repo,
+        env: hermeticEnv(),
         encoding: "utf8",
       }
     );
@@ -189,10 +192,11 @@ describe("preMergeSanityCheck", () => {
     const repo = createFixtureRepo("open-scope-empty-cli");
 
     const result = spawnSync(
-      "bun",
+      BUN_EXECUTABLE,
       [path.join(import.meta.dir, "preMergeSanityCheck.ts"), "--allow-additional"],
       {
         cwd: repo,
+        env: hermeticEnv(),
         encoding: "utf8",
       }
     );
@@ -209,10 +213,11 @@ describe("preMergeSanityCheck", () => {
     writeAndStage(repo, "src/change.ts", "export const changed = true;\n");
 
     const result = spawnSync(
-      "bun",
+      BUN_EXECUTABLE,
       [path.join(import.meta.dir, "preMergeSanityCheck.ts")],
       {
         cwd: repo,
+        env: hermeticEnv(),
         encoding: "utf8",
       }
     );

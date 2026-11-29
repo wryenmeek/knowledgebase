@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
+import { BUN_EXECUTABLE, hermeticEnv } from "./test-helpers/hermetic-env";
 
 function decode(output: Uint8Array): string {
   return new TextDecoder().decode(output);
@@ -11,6 +12,7 @@ function ensureBaseBranchVisible(): void {
   const result = Bun.spawnSync({
     cmd: ["git", "branch", "--force", TEST_BASE_BRANCH, "HEAD"],
     cwd: path.join(import.meta.dir),
+    env: hermeticEnv(),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -24,15 +26,12 @@ describe("fleet-merge preflight", () => {
     ensureBaseBranchVisible();
     for (const invalidValue of ["abc", "-1", "11", "1.5"]) {
       const result = Bun.spawnSync({
-        cmd: ["bun", "run", "fleet-merge.ts"],
+        cmd: [BUN_EXECUTABLE, "run", "fleet-merge.ts"],
         cwd: path.join(import.meta.dir),
-        env: {
-          ...process.env,
-          JULES_API_KEY: "test-key", // pragma: allowlist secret
-          GITHUB_TOKEN: "test-token", // pragma: allowlist secret
+        env: hermeticEnv({
           FLEET_BASE_BRANCH: TEST_BASE_BRANCH,
           FLEET_MAX_RETRIES: invalidValue,
-        },
+        }),
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -47,15 +46,12 @@ describe("fleet-merge preflight", () => {
   test("fails closed when FLEET_PENDING_DATE is invalid", () => {
     ensureBaseBranchVisible();
     const result = Bun.spawnSync({
-      cmd: ["bun", "run", "fleet-merge.ts"],
+      cmd: [BUN_EXECUTABLE, "run", "fleet-merge.ts"],
       cwd: path.join(import.meta.dir),
-      env: {
-        ...process.env,
-        JULES_API_KEY: "test-key", // pragma: allowlist secret
-        GITHUB_TOKEN: "test-token", // pragma: allowlist secret
+      env: hermeticEnv({
         FLEET_BASE_BRANCH: TEST_BASE_BRANCH,
         FLEET_PENDING_DATE: "../bad-date",
-      },
+      }),
       stdout: "pipe",
       stderr: "pipe",
     });

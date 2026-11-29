@@ -1,0 +1,3 @@
+[test]
+# Hermetic env guard (#819): dummy credentials + isolated git config.
+preload = ["./test-helpers/preload.ts"]

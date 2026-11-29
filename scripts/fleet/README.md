@@ -161,6 +161,10 @@ bun build fleet-analyze.ts fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-
 
 Run this after every TypeScript edit. `pytest` passing does **not** mean TypeScript is clean.
 
+## Tests
+
+Run `bun test` from `scripts/fleet/` — running from the repo root skips `bunfig.toml`, and the preload guard test fails. `bunfig.toml` preloads `test-helpers/preload.ts`, which replaces `JULES_API_KEY`, `GITHUB_TOKEN`, and `GH_TOKEN` with dummy values, blanks every other variable whose name matches `TOKEN`, `KEY`, `SECRET`, or `PRIVATE` (overriding any `.env` values Bun auto-loads), and isolates git from host config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `commit.gpgsign=false`, fixed identity). Tests that spawn `git` or `bun` must pass `env: hermeticEnv(...)` from `test-helpers/hermetic-env.ts` and spawn Bun through `BUN_EXECUTABLE` (`process.execPath`), never `bun` from `PATH`; `test-helpers/spawn-hygiene.test.ts` enforces this. `hermeticEnv({ KEY: undefined })` blanks a variable rather than deleting it, so a child Bun cannot refill it from a `.env` in its working directory.
+
 ## Dependencies
 
 | Package | Version | Purpose |
