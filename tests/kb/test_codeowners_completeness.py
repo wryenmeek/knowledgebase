@@ -99,3 +99,10 @@ def test_codeowners_paths_match_sensitive_paths_in_context_md() -> None:
         "Paths in .github/CODEOWNERS but not listed in CONTEXT.md "
         f"'sensitive paths': {sorted(extra_in_codeowners)}"
     )
+
+
+def test_fleet_dependency_files_are_code_owned() -> None:
+    """Issue #820: Fleet manifest and lockfile decide which code runs with secrets."""
+    fleet_paths = {"scripts/fleet/package.json", "scripts/fleet/bun.lock"}
+    assert fleet_paths <= _parse_codeowners_paths()
+    assert fleet_paths <= _parse_sensitive_paths_from_context()

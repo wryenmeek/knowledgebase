@@ -4,7 +4,7 @@
 
 ## Status
 
-Accepted — amended in-place: extend sensitive-path defense to `.github/actions/**` (see § Amendment); extends ADR-019 and resolves Issue #310
+Accepted — amended in-place: extend sensitive-path defense to `.github/actions/**` (see § Amendment); amended in-place: extend sensitive-path defense to Fleet dependency files (see § Amendment 2); extends ADR-019 and resolves Issue #310
 
 ## Context
 
@@ -272,11 +272,53 @@ If multi-operator deployment is adopted later (per ADR-035 Tier-3 revisit
 flipped ON for `.github/workflows/**` and `.github/actions/**` together as
 part of that transition (tracked in Issue #364 CODEOWNERS evaluation).
 
+## Amendment 2
+
+**Date:** 2026-11-28. **Issue:** #820 (follow-up F8 of #813).
+
+### What changed
+
+Four Fleet dependency files are now sensitive paths: `scripts/fleet/package.json`,
+`scripts/fleet/bun.lock`, `scripts/fleet/bunfig.toml`, and `scripts/fleet/.npmrc`.
+They were added to `scripts/kb/contracts.py::SENSITIVE_PATHS`,
+`.github/CODEOWNERS`, and the `sensitive paths` glossary entry in `CONTEXT.md`.
+
+Commit-scope-check gate B flags a PR that touches any of them unless the PR
+title or body first line contains the `deps` token. `fleet` is deliberately not
+accepted: it is the conventional-commit scope on most Fleet PRs, so it would
+mark dependency changes as acknowledged when the author did not mention them.
+Gate B only checks that the author named the surface. It does not review the
+dependency change.
+
+The same change maps `.github/actions/` (added by the first Amendment) to the
+`actions` token. Before this, gate B had no token for that path, so any PR
+touching it could never pass.
+
+### Why
+
+The Fleet workflows run `bun install` in `scripts/fleet/` and then run steps
+that hold Jules and fleet-orchestrator credentials. The manifest and lockfile
+decide which package versions and resolved URLs are installed. `bunfig.toml`
+and `.npmrc` can change the registry, install scripts, or preloaded code. A
+change to any of them changes the code that runs with those secrets. That is
+the same secret-handling trust boundary as `.github/workflows/**` and
+`.github/actions/**`, so these files get the same advisory CODEOWNERS
+notification and gate B flag. Neither control blocks a merge: the operator's
+HITL review is still the actual defense.
+
+### What didn't change
+
+- The App's installation grant and the `workflows:write` exclusion.
+- `require_code_owner_reviews` stays OFF; CODEOWNERS remains advisory.
+- Other `scripts/fleet/**` source files are not added. Their review stays with
+  the existing Fleet PR review flow.
+
 ## References
 
 - Issue #310 — Fleet Phase 2a auto-merge GitHub App token (resolves)
 - Issue #311 — Fleet dispatch tracker comment permission gap (resolves)
 - Issue #385 — Extract fleet-orchestrator App token mint into composite action (Amendment trigger)
+- Issue #820 — Fleet dependency files as sensitive paths (Amendment 2 trigger)
 - ADR-019 — Fleet Jules orchestration (extended)
 - PR #378 — Initial diagnostic shipment (corrected by this ADR)
 - PR #397 — Composite action extraction + Amendment governance surface updates

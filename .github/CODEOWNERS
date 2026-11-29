@@ -16,3 +16,7 @@
 /.github/actions/ @wryenmeek
 /.jules/bolt.md @wryenmeek
 /.jules/sentinel.md @wryenmeek
+/scripts/fleet/package.json @wryenmeek
+/scripts/fleet/bun.lock @wryenmeek
+/scripts/fleet/bunfig.toml @wryenmeek
+/scripts/fleet/.npmrc @wryenmeek

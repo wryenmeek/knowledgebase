@@ -67,6 +67,8 @@ GATE_B_TOKENS: frozenset[str] = frozenset(
         "workflows",
         "pre-commit",
         "jules",
+        "deps",
+        "actions",
     }
 )
 
@@ -94,8 +96,15 @@ _PATH_TO_TOKENS: dict[str, tuple[str, ...]] = {
     "raw/processed/SPEC.md": ("spec",),
     ".pre-commit-config.yaml": ("pre-commit",),
     ".github/workflows/": ("workflows",),
+    ".github/actions/": ("actions",),
     ".jules/bolt.md": ("jules",),
     ".jules/sentinel.md": ("jules",),
+    # ``deps`` only: ``fleet`` is the conventional-commit scope on most Fleet
+    # PRs and would acknowledge dependency changes by accident.
+    "scripts/fleet/package.json": ("deps",),
+    "scripts/fleet/bun.lock": ("deps",),
+    "scripts/fleet/bunfig.toml": ("deps",),
+    "scripts/fleet/.npmrc": ("deps",),
 }
 
 
