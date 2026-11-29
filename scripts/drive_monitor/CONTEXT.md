@@ -1,6 +1,6 @@
 ---
 scope: module
-last_updated: 2026-05-22
+last_updated: 2026-11-29
 ---
 
 # CONTEXT — scripts/drive_monitor/
@@ -35,6 +35,8 @@ Vocabulary for the Google Drive source-monitoring pipeline. `AGENTS.md` takes pr
 | Write-once assets | Assets in `raw/assets/gdrive/` are written exactly once via `exclusive_create_write_once()`. The version/checksum segment in the path prevents inter-run races. Never overwrite an existing asset. |
 | `last_applied_*` only advances after confirmed wiki write | `synthesize_diff.py` must not update `last_applied_*` in the registry unless the wiki page write has been confirmed. If the wiki write fails, the registry update must be rolled back or skipped. |
 | AFK deny-by-default | `classify_drift.py` defaults `--afk-max-lines 0`, routing all entries to HITL. AFK routing is only enabled when the operator explicitly passes a positive threshold. |
+| Bounded, redacted `gh` calls | `create_issues.py` runs every `gh` subprocess with `timeout=15` and passes stderr/JSON error text through `scripts/_redaction.py` before logging. |
+| Relay binds loopback by default | `relay_http.py` binds `127.0.0.1` unless `--host`/`HOST` is set explicitly; expose it only behind a reverse proxy. |
 | Export normalization is mandatory | Always call `normalize_markdown_export()` before computing SHA-256 for any native Google Doc export. Raw export bytes are NOT stored — only normalized bytes are vendored. |
 | Changes API cursor must be saved | After all entries for an alias are durably handled, `advance_cursor.py` advances `changes_page_token` to `newStartPageToken` from the drift report. This is a terminal pipeline-level ACK — it must only advance after the entire alias is processed. Without this, the next run re-processes all changes since the last saved cursor. |
 

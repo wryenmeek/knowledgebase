@@ -1,6 +1,6 @@
 ---
 scope: module
-last_updated: 2026-05-22
+last_updated: 2026-11-29
 ---
 
 # CONTEXT — scripts/github_monitor/
@@ -32,6 +32,9 @@ Vocabulary for the GitHub source-monitoring pipeline. `AGENTS.md` takes preceden
 | Write-once assets | Assets in `raw/assets/` are written exactly once via `exclusive_create_write_once()`. The commit SHA in the path prevents inter-run races. Never overwrite an existing asset. |
 | `last_applied_*` only advances after confirmed wiki write | `synthesize_diff.py` must not update `last_applied_*` in the registry unless the wiki page write has been confirmed. If the wiki write fails, the registry update must be rolled back or skipped. |
 | AFK deny-by-default | `classify_drift.py` defaults `--afk-max-lines 0`, routing all entries to HITL. AFK routing is only enabled when the operator explicitly passes a positive threshold after governance amendment (ADR-014). |
+| Bounded, redacted `gh` calls | `create_issues.py` runs every `gh` subprocess with `timeout=15` and passes stderr/JSON error text through `scripts/_redaction.py` before logging, so no token or context leaks into CI logs. |
+| HTTP egress is `https://` only | `_http.py` and `dispatch_client.py` reject non-`https` URL schemes before `urlopen` (Bandit B310); `dispatch_client.py` also validates `owner/repo` identifiers before building dispatch URLs. |
+| Relay binds loopback by default | `relay_http.py` binds `127.0.0.1` unless `--host`/`HOST` is set explicitly; expose it only behind a reverse proxy. |
 
 ## File Roles
 
