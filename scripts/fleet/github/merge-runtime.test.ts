@@ -106,7 +106,7 @@ describe("merge redispatch state", () => {
 
   test("resolveUpdateBranchFailure re-dispatches and persists updated session mapping", async () => {
     const sessions = [{ taskId: "task-a", sessionId: "old-session" }];
-    let persisted: Array<{ taskId: string; sessionId: string }> | null = null;
+    let persisted = null as Array<{ taskId: string; sessionId: string }> | null;
 
     const result = await resolveUpdateBranchFailure({
       updateStatus: 422,

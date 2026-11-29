@@ -706,8 +706,7 @@ Suggested HTTP response mapping from relay result:
     4. `404 "Not Found"` → `fleet-orchestrator` App is not installed on this repository (install or re-install from the App's public page).
     5. After fixing, force a Phase 2a re-run by closing+reopening (or merge-then-revert) a planning PR; verify the step log emits `✅ Issue #310: using fleet-orchestrator App installation token for planning PR auto-merge.` and the resulting merge commit fires a `push`-event run on `fleet-dispatch-after-merge.yml`.
 - Local validation commands:
-  - `cd scripts/fleet && bun test`
-  - `cd scripts/fleet && bun build fleet-analyze.ts fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-submit-prs.ts --target bun --outdir dist`
+  - `cd scripts/fleet && bun run typecheck && bun test && bun run build:verify`
 
 ## Milestone evidence mapping (M0..M4)
 

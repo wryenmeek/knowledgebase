@@ -44,7 +44,9 @@ function makeEnvelope(overrides: Partial<EvidenceEnvelope> = {}): EvidenceEnvelo
   };
 }
 
-function makeArtifact(overrides: Record<string, unknown> = {}) {
+type ArtifactBindings = Parameters<typeof validateArtifactBindings>[0];
+
+function makeArtifact(overrides: Record<string, unknown> = {}): ArtifactBindings {
   const { report: reportOverride, ...artifactOverrides } = overrides;
   const report = {
     schema_version: 1,
@@ -55,7 +57,7 @@ function makeArtifact(overrides: Record<string, unknown> = {}) {
     session_verification: "authoritative" as const,
     ...(reportOverride as Record<string, unknown> | undefined),
   };
-  const artifact = {
+  const artifact: ArtifactBindings = {
     producer_workflow: PRODUCER_WORKFLOW,
     collector_commit: SHA,
     collector_run_id: "123",
@@ -65,7 +67,7 @@ function makeArtifact(overrides: Record<string, unknown> = {}) {
     artifact_digest: "",
     report: {
       ...report,
-    },
+    } as ArtifactBindings["report"],
     ...artifactOverrides,
   };
   artifact.report.digest = computeCollectionReportDigest(
@@ -315,7 +317,7 @@ describe("RestProposeGitHubClient.getTreeEntries truncated-response guard", () =
           tree: [{ path: ".jules/bolt.md", mode: "100644", type: "blob", sha: "a".repeat(40) }],
         }),
         { status: 200 }
-      )) as typeof fetch;
+      )) as unknown as typeof fetch;
 
     const client = new RestProposeGitHubClient("https://api.github.test/repos/owner/repo", {
       Authorization: "******",
@@ -332,7 +334,7 @@ describe("RestProposeGitHubClient.getTreeEntries truncated-response guard", () =
           tree: [{ path: ".jules/bolt.md", mode: "100644", type: "blob", sha: "a".repeat(40) }],
         }),
         { status: 200 }
-      )) as typeof fetch;
+      )) as unknown as typeof fetch;
 
     const client = new RestProposeGitHubClient("https://api.github.test/repos/owner/repo", {
       Authorization: "******",
@@ -347,7 +349,7 @@ describe("RestProposeGitHubClient.getTreeEntries truncated-response guard", () =
 
 describe("RestProposeGitHubClient HTTP status preservation on mutation failure", () => {
   test("createBlob preserves the origin HTTP status on a failed response, instead of losing it in an opaque Error", async () => {
-    globalThis.fetch = (async () => new Response("service unavailable", { status: 503 })) as typeof fetch;
+    globalThis.fetch = (async () => new Response("service unavailable", { status: 503 })) as unknown as typeof fetch;
 
     const client = new RestProposeGitHubClient("https://api.github.test/repos/owner/repo", {
       Authorization: "******",
@@ -369,7 +371,7 @@ describe("RestProposeGitHubClient HTTP status preservation on mutation failure",
   });
 
   test("createPullRequest preserves a 429 status for rate-limit retry classification", async () => {
-    globalThis.fetch = (async () => new Response("rate limited", { status: 429 })) as typeof fetch;
+    globalThis.fetch = (async () => new Response("rate limited", { status: 429 })) as unknown as typeof fetch;
 
     const client = new RestProposeGitHubClient("https://api.github.test/repos/owner/repo", {
       Authorization: "******",
@@ -386,7 +388,7 @@ describe("RestProposeGitHubClient HTTP status preservation on mutation failure",
   });
 
   test("createTree preserves a 502 status", async () => {
-    globalThis.fetch = (async () => new Response("bad gateway", { status: 502 })) as typeof fetch;
+    globalThis.fetch = (async () => new Response("bad gateway", { status: 502 })) as unknown as typeof fetch;
 
     const client = new RestProposeGitHubClient("https://api.github.test/repos/owner/repo", {
       Authorization: "******",
@@ -403,7 +405,7 @@ describe("RestProposeGitHubClient HTTP status preservation on mutation failure",
   });
 
   test("createCommit and createRef also preserve the origin status", async () => {
-    globalThis.fetch = (async () => new Response("bad gateway", { status: 502 })) as typeof fetch;
+    globalThis.fetch = (async () => new Response("bad gateway", { status: 502 })) as unknown as typeof fetch;
     const client = new RestProposeGitHubClient("https://api.github.test/repos/owner/repo", {
       Authorization: "******",
     });

@@ -1,7 +1,7 @@
 # ADR-019: Jules-based fleet orchestration for parallel issue-to-PR dispatch
 
 ## Status
-Accepted — amended in-place: Phase 3 merge trigger changed to event-driven and security hardened (see § Amendment); amended in-place: Phase 2/3 pre-merge sanity checks added (see § Amendment 4); amended in-place: session mapping persisted to `fleet-state` (see § Amendment 5); extended by Amendment 3 (Phase 2a/2b auto-merge split; see § Amendment 3); extended by ADR-033 (label-driven dispatch adoption); extended by ADR-036 (fleet-orchestrator GitHub App identity — fleet workflows now use `FLEET_APP_*` instead of the `GH_APP_*` reference in the Layer 6 row body)
+Accepted — amended in-place: Phase 3 merge trigger changed to event-driven and security hardened (see § Amendment); amended in-place: Phase 2/3 pre-merge sanity checks added (see § Amendment 4); amended in-place: session mapping persisted to `fleet-state` (see § Amendment 5); amended in-place: TypeScript verification uses `tsc --noEmit` via `bun run typecheck`, not `bun build` (see § Amendment 6); extended by Amendment 3 (Phase 2a/2b auto-merge split; see § Amendment 3); extended by ADR-033 (label-driven dispatch adoption); extended by ADR-036 (fleet-orchestrator GitHub App identity — fleet workflows now use `FLEET_APP_*` instead of the `GH_APP_*` reference in the Layer 6 row body)
 
 ## Date
 2026-04-27
@@ -77,7 +77,8 @@ The fleet scripts are TypeScript/Bun rather than Python because:
   knowledgebase's Python execution surface (`scripts/kb/**`).
 
 The fleet scripts have their own `package.json` and `tsconfig.json`; they are
-built with `bun build` and are independent of `pytest`.
+type-checked with `tsc --noEmit` (`bun run typecheck`), bundled with
+`bun build`, and are independent of `pytest`.
 
 ### Jules SDK usage contract
 
@@ -128,8 +129,9 @@ import { jules } from '@google/jules-sdk';
 ## Consequences
 
 - `scripts/fleet/` is a standalone TypeScript/Bun project, not covered by
-  `pytest`. After editing fleet scripts, run `cd scripts/fleet && bun build
-  fleet-plan.ts fleet-dispatch.ts fleet-merge.ts` to verify TypeScript is clean.
+  `pytest`. After editing fleet scripts, run `cd scripts/fleet && bun run
+  typecheck && bun test && bun run build:verify`; `bun build` alone does not
+  check types.
 - The fleet pattern requires `JULES_API_KEY` and `GITHUB_TOKEN` secrets in CI.
 - Task manifests in `.fleet/` are ephemeral artifacts; they are not committed
   to the repository's knowledge surfaces.
@@ -448,6 +450,24 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
   does not record the new Jules session in the `fleet-state` mapping, so
   archive joins for those sessions fall back to the fail-closed skip; this is
   tracked as follow-up work.
+
+## Amendment 6
+
+### Date
+2026-11-29
+
+### What changed
+The Decision and Consequences sections said `bun build` verifies that fleet
+TypeScript is clean. `bun build` only transpiles and bundles; it does not
+type-check. Fleet verification is now `bun run typecheck` (`tsc --noEmit -p .`,
+TypeScript pinned to `5.9.3`), `bun test`, and `bun run build:verify` (Issue #816).
+
+### Why
+`tsc --noEmit` reported 104 errors on a tree that `bun build` accepted.
+
+### What didn't change
+The fleet runtime, phases, and workflows are unchanged. CI enforcement of
+`bun run typecheck` is tracked separately in #818.
 
 ## References
 

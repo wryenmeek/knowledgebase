@@ -151,15 +151,17 @@ for await (const s of jules.sessions()) { ... }
 
 ## CI integration
 
-Fleet is orthogonal to the Python write-surface matrix. Fleet-produced PRs re-enter the repository as normal PRs and are evaluated by the repository's required PR checks (primarily CI-2 diagnostics plus branch-protection gates; other CI lanes are trigger-dependent). The fleet scripts themselves are not covered by `pytest` — run `bun build` separately after any TypeScript changes.
+Fleet is orthogonal to the Python write-surface matrix. Fleet-produced PRs re-enter the repository as normal PRs and are evaluated by the repository's required PR checks (primarily CI-2 diagnostics plus branch-protection gates; other CI lanes are trigger-dependent). The fleet scripts themselves are not covered by `pytest` — run `bun run typecheck` and `bun run build:verify` separately after any TypeScript changes.
 
 ## Build verification
 
 ```bash
-bun build fleet-analyze.ts fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-submit-prs.ts resolve-task-prompt.ts --target bun --outdir dist
+bun run typecheck     # tsc --noEmit -p . (bun build does not check types)
+bun test              # Bun unit tests
+bun run build:verify  # bun build of the six entrypoints into the gitignored dist/
 ```
 
-Run this after every TypeScript edit. `pytest` passing does **not** mean TypeScript is clean.
+Run these after every TypeScript edit. `pytest` passing does **not** mean TypeScript is clean. `typescript` is pinned exactly (`5.9.3`) as a devDependency so `tsc` results are reproducible.
 
 ## Dependencies
 
@@ -168,6 +170,7 @@ Run this after every TypeScript edit. `pytest` passing does **not** mean TypeScr
 | `@google/jules-sdk` | `^0.1.0` | Jules session management |
 | `octokit` | `^4.1.0` | GitHub API |
 | `find-up` | `^7.0.0` | Repository root discovery |
+| `typescript` (dev) | `5.9.3` | `bun run typecheck` |
 
 ## Files
 

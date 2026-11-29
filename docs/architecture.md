@@ -98,14 +98,15 @@ dispatch and merge. It is independent of the Python `scripts/kb/` layer and is
 
 ### Build verification
 
-After any edit to `scripts/fleet/`, verify TypeScript compiles cleanly:
+After any edit to `scripts/fleet/`, type-check, test, and bundle:
 
 ```bash
-cd scripts/fleet && bun build fleet-plan.ts fleet-dispatch.ts fleet-merge.ts fleet-analyze.ts archive-stale-sessions.ts jules-account-probe.ts --target bun --outdir dist
+cd scripts/fleet && bun run typecheck && bun test && bun run build:verify
 ```
 
-**Important:** `pytest` passing does **not** imply TypeScript is clean. Always run
-`bun build` after editing fleet files. Fleet-produced PRs enter normal CI review
+**Important:** `pytest` passing does **not** imply TypeScript is clean, and
+`bun build` does not check types. Always run the commands above after editing
+fleet files. Fleet-produced PRs enter normal CI review
 (CI-1..CI-3) and do not bypass write allowlists or the `wiki/.kb_write.lock`
 concurrency model.
 

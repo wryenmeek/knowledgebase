@@ -101,7 +101,7 @@ describe("inspectPullRequestChangedFiles", () => {
           json: async () => {
             throw new Error("invalid json");
           },
-        }) as Response,
+        }) as unknown as Response,
     });
 
     expect(result.ok).toBe(false);
