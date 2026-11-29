@@ -216,8 +216,8 @@ def check_open_pr(branch_name: str) -> bool:
 
         items = _json.loads(result.stdout or "[]")
         return len(items) > 0
-    except (subprocess.CalledProcessError, ValueError):
-        # Fail-safe: assume there IS an open PR so we don't delete something active
+    except (subprocess.CalledProcessError, RuntimeError, ValueError):
+        # Fail-safe (incl. _run timeouts): assume there IS an open PR so we don't delete something active
         return True
 
 

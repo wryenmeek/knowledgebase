@@ -43,3 +43,9 @@ def test_command_error_message_falls_back_to_exit_code(stale_generator) -> None:
     message = stale_generator._command_error_message("rg", _failed("  \n", returncode=2))
 
     assert message == "rg failed: exit 2"
+
+
+def test_command_error_message_handles_none_stderr(stale_generator) -> None:
+    result = subprocess.CompletedProcess(["gh"], 3, stdout="", stderr=None)
+
+    assert stale_generator._command_error_message("gh", result) == "gh failed: exit 3"

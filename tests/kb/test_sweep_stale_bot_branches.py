@@ -312,3 +312,21 @@ def test_run_timeout_raises_bounded_runtime_error(monkeypatch: pytest.MonkeyPatc
         sweep._run(["git", "for-each-ref", "refs/remotes/origin/"])
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__suppress_context__ is True
+
+
+def test_check_open_pr_timeout_is_fail_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    def timed_out(cmd: list[str], **_kwargs: object) -> None:
+        raise RuntimeError("gh pr timed out after 15s")
+
+    monkeypatch.setattr(sweep, "_run", timed_out)
+    assert sweep.check_open_pr("copilot/old") is True
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        sweep, "enumerate_remote_branches", lambda: [("copilot/old", 30.0)]
+    )
+    monkeypatch.setattr(sweep, "delete_branch", lambda _n: pytest.fail("deleted despite timeout"))
+
+    assert sweep.main(["--no-dry-run"]) == 0

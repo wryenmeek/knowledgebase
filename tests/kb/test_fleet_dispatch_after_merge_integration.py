@@ -639,7 +639,6 @@ def test_persist_step_rejects_non_numeric_retry_delay(tmp_path: Path) -> None:
     assert "must be 0-99" in result.stdout
 
 
-
 def test_harness_git_subprocesses_are_bounded_by_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
