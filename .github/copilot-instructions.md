@@ -684,13 +684,7 @@ Other patterns:
 
 ### Jules SDK and session management
 
-**`.env` loading:** `bun` does not auto-load `.env` files. When running Jules SDK scripts, export the key first:
-
-```bash
-export $(grep JULES_API_KEY .env | xargs) && bun run script.ts
-```
-
-Before asking the user for `JULES_API_KEY`, check whether `.env` exists at the repo root and contains the key.
+**`.env` loading:** Bun auto-loads `.env` from the cwd for `bun run` and `bun test`; export credentials in the shell instead (see `.github/instructions/fleet-operations.instructions.md` § Credentials and `.env` auto-loading).
 
 **SDK over REST for mutations:** The Jules REST API (`jules.googleapis.com`) works for read-only session listing, but mutation endpoints (`sendMessage`, `approvePlan`, `archive`) have undocumented request schemas that vary across API versions. Always use the `@google/jules-sdk` singleton (`jules.session(ID).send()`, `.approve()`, `.archive()`) for any session mutation.
 

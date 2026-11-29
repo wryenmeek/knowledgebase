@@ -27,7 +27,7 @@ has too many active sessions consuming quota.
 
 ```bash
 cd scripts/fleet
-export JULES_API_KEY=<your-key>
+read -rs JULES_API_KEY && export JULES_API_KEY
 bun run jules-account-probe.ts | tee /tmp/probe.json
 ```
 
@@ -126,6 +126,35 @@ bun run jules-account-probe.ts
 ```
 
 `totals.activeSessions` should drop after archiving zombie sessions.
+
+---
+
+## Credentials and `.env` auto-loading
+
+Bun loads `.env` (and the other `.env.*` variants Bun documents) from the
+current working directory automatically for `bun run` **and** `bun test` (observed in
+testing on Bun 1.3.1 and 1.4.5). Running from `scripts/fleet/`
+loads `scripts/fleet/.env`; running from the repo root loads the repo-root
+`.env`.
+
+- **Do not keep real `JULES_API_KEY` or `GITHUB_TOKEN` values in a `.env` file
+  that Bun can load.** `bun test` would inject them into the test process, and
+  any test that reaches a non-mocked path could then call live APIs.
+- Export credentials in the shell for the command that needs them (`read -rs`
+  keeps the value out of shell history), and unset them afterwards:
+
+  ```bash
+  read -rs JULES_API_KEY && export JULES_API_KEY
+  bun run jules-account-probe.ts
+  unset JULES_API_KEY
+  ```
+
+- Do not rely on `--no-env-file` or `bunfig.toml` `env = false`: neither
+  disabled auto-loading in testing on Bun 1.3.1. Check behaviour on the pinned
+  Bun version (`packageManager` in `scripts/fleet/package.json`) before relying
+  on either.
+- Before asking the user for `JULES_API_KEY`, check whether it is already
+  exported in the shell (`printenv JULES_API_KEY >/dev/null`).
 
 ---
 
