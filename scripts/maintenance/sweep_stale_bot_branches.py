@@ -60,6 +60,9 @@ REASON_REAL_DELETE_REQUIRES_DISPATCH = "real_delete_requires_workflow_dispatch"
 #: Default staleness threshold in days.
 STALE_THRESHOLD_DAYS: int = 14
 
+#: Per-call bound for git/gh subprocesses.
+SUBPROCESS_TIMEOUT_SECONDS: int = 15
+
 #: Explicitly NOT swept: ``agents/issue-*`` branches (fleet convention, mixed
 #: authorship, review can take weeks).  The include regex already excludes
 #: these, but the comment makes the intent explicit.
@@ -132,13 +135,19 @@ def filter_branches(
 def _run(
     cmd: list[str], check: bool = True, capture: bool = True
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        check=check,
-        capture_output=capture,
-        text=True,
-        timeout=15,
-    )
+    try:
+        return subprocess.run(
+            cmd,
+            check=check,
+            capture_output=capture,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        # Suppress the chained TimeoutExpired: its repr can echo captured output.
+        raise RuntimeError(
+            f"{' '.join(cmd[:2])} timed out after {SUBPROCESS_TIMEOUT_SECONDS}s"
+        ) from None
 
 
 def enumerate_remote_branches() -> list[tuple[str, float]]:
@@ -207,8 +216,8 @@ def check_open_pr(branch_name: str) -> bool:
 
         items = _json.loads(result.stdout or "[]")
         return len(items) > 0
-    except (subprocess.CalledProcessError, ValueError):
-        # Fail-safe: assume there IS an open PR so we don't delete something active
+    except (subprocess.CalledProcessError, RuntimeError, ValueError):
+        # Fail-safe (incl. _run timeouts): assume there IS an open PR so we don't delete something active
         return True
 
 
