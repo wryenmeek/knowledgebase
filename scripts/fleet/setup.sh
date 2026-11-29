@@ -32,7 +32,7 @@ echo ""
 
 # Install dependencies
 echo "📦 Installing dependencies..."
-bun install
+bun install --frozen-lockfile
 echo "✅ Dependencies installed."
 
 echo ""
@@ -41,13 +41,19 @@ echo ""
 echo "ℹ️  Bun auto-loads .env files (including for bun test). Do not store real credentials in .env;"
 echo "   export them in your shell instead."
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/.env" ]; then
+  echo "⚠️  $SCRIPT_DIR/.env exists. Bun will load it into bun run and bun test."
+  echo "   Delete it and export credentials in your shell instead."
+fi
+
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "📋 Next steps (manual):"
 echo ""
 echo "  1. Export your API keys in the shell (not in a .env file):"
-echo "     export JULES_API_KEY=your-key-here"
-echo "     export GITHUB_TOKEN=your-token-here"
+echo "     read -rs JULES_API_KEY && export JULES_API_KEY"
+echo "     read -rs GITHUB_TOKEN && export GITHUB_TOKEN"
 echo ""
 echo "  2. Verify fleet workflows exist in .github/workflows/:"
 echo "     - fleet-plan.yml"
