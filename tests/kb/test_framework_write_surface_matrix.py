@@ -683,7 +683,7 @@ EXPECTED_WRITE_SURFACE_MATRIX_ROWS: dict[str, dict[str, tuple[str, ...]]] = {
         "Read-only / prerequisite paths": ("FLEET_SESSION_ID", "JULES_BASE_BRANCH", "step-scoped", "scripts/fleet/resolve-task-prompt.ts", "before `gh pr close`"),
         "Lock requirements": ("None within the repository",),
         "Artifact / schema owners": (".github/workflows/fleet-merge.yml", "scripts/fleet/github/fleet-state.ts", "@google/jules-sdk", "ADR-019"),
-        "Hard-fail behavior": ("exit 2 before any dispatch", "no push", "`::error::`", "leaves the original PR open", "fail closed"),
+        "Hard-fail behavior": ("exit 2 before any dispatch", "unreadable mapping", "before `jules.run`", "never treated as unmapped", "no push", "`::error::`", "archive-or-record-manually", "leaves the original PR open", "fail closed"),
     },
     "scripts/fleet/fleet-analyze.ts": {
         "Runtime mode": ("read-only only",),

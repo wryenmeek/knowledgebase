@@ -24,15 +24,21 @@
  * `main`). The workflow closes the original PR only after this CLI exits 0,
  * so a failed persist leaves the original PR open.
  *
- * When the session is not mapped, the PR body (FLEET_FALLBACK_PROMPT) is
- * dispatched instead and nothing is persisted (there is no taskId to record);
- * a `::warning::` says so.
+ * Resolution is three-state (plus a missing prompt):
+ * - mapped: dispatch the main prompt, then persist the new session.
+ * - unmapped (or no/invalid FLEET_SESSION_ID): dispatch the PR body
+ *   (FLEET_FALLBACK_PROMPT) and persist nothing (no taskId); `::warning::`.
+ * - no-prompt (mapped task has no prompt on main): same as unmapped; the
+ *   inconsistent mapping is not extended.
+ * - error (fleet-state fetch failed, malformed sessions.json or
+ *   issue_tasks.json): `::error::` and exit 1 BEFORE jules.run, so "unmapped"
+ *   is never assumed from unreadable state and the original PR stays open.
  *
  * Env: JULES_REPO (owner/repo), JULES_BASE_BRANCH, FLEET_SESSION_ID (may be
  * empty), FLEET_FALLBACK_PROMPT (PR body), JULES_API_KEY (read by the SDK).
- * Exit 0: dispatched (and persisted when mapped). Exit 1: jules.run failed,
- * returned an invalid session id, or the fleet-state persist failed after its
- * retries. Exit 2: invalid input (nothing dispatched).
+ * Exit 0: dispatched (and persisted when mapped). Exit 1: the mapping could
+ * not be read (nothing dispatched), jules.run failed or returned an invalid
+ * session id, or the fleet-state persist failed after its retries. Exit 2: invalid input (nothing dispatched).
  */
 
 import { findFleetRepoRoot } from "./github/fleet-paths.js";
@@ -46,7 +52,7 @@ import {
 } from "./github/fleet-state.js";
 import {
   SESSION_ID_PATTERN,
-  resolveTaskPromptForSession,
+  resolveTaskPromptState,
   type ResolvedTaskPrompt,
 } from "./resolve-task-prompt.js";
 
@@ -102,9 +108,12 @@ export function parseRedispatchEnv(env: NodeJS.ProcessEnv): RedispatchInput {
   };
 }
 
+export class RedispatchResolutionError extends Error {}
+
 function resolvePrompt(
   input: RedispatchInput,
   deps: RedispatchDeps,
+  log: (message: string) => void,
   warn: (message: string) => void
 ): ResolvedTaskPrompt | null {
   if (input.sessionId.length === 0) {
@@ -115,12 +124,22 @@ function resolvePrompt(
     warn("FLEET_SESSION_ID is not a plain Jules session id; dispatching the PR body.");
     return null;
   }
-  try {
-    return resolveTaskPromptForSession(input.sessionId, { root: deps.root, git: deps.git, warn });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    warn(`::warning::Task prompt lookup failed (${detail}); dispatching the PR body.`);
-    return null;
+  const result = resolveTaskPromptState(input.sessionId, { root: deps.root, git: deps.git, warn });
+  switch (result.status) {
+    case "mapped":
+      return result.resolved;
+    case "unmapped":
+      return null;
+    case "no-prompt":
+      log(
+        `::warning::Session ${input.sessionId} maps to task "${result.taskId}" (${result.fleetDate}) via ${result.source}, but that task has no prompt on main; dispatching the PR body without recording the new session.`
+      );
+      return null;
+    case "error":
+      log(
+        `::error::Cannot read the fleet session mapping for session ${input.sessionId} (${result.reason}). Not re-dispatching; the original PR stays open.`
+      );
+      throw new RedispatchResolutionError(`fleet session mapping unreadable: ${result.reason}`);
   }
 }
 
@@ -137,7 +156,7 @@ export async function redispatchTask(
   const log = deps.log ?? console.log;
   const warn = deps.warn ?? console.warn;
 
-  const resolved = resolvePrompt(input, deps, warn);
+  const resolved = resolvePrompt(input, deps, log, warn);
   const prompt = resolved ? resolved.prompt : input.fallbackPrompt;
   if (prompt.trim().length === 0) {
     throw new RedispatchInputError("No task prompt resolved and FLEET_FALLBACK_PROMPT is empty.");
@@ -176,7 +195,7 @@ export async function redispatchTask(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     log(
-      `::error::New Jules session ${newSessionId} for task "${resolved.taskId}" was not recorded in fleet-state (${detail}). The original PR stays open; archive the orphaned session before retrying.`
+      `::error::New Jules session ${newSessionId} (fleet date ${resolved.fleetDate}, task "${resolved.taskId}") was dispatched but not recorded in .fleet/${resolved.fleetDate}/sessions.json on fleet-state (${detail}). The original PR stays open. Before retrying, either archive session ${newSessionId} in Jules or record {"taskId": "${resolved.taskId}", "sessionId": "${newSessionId}"} in .fleet/${resolved.fleetDate}/sessions.json on fleet-state manually.`
     );
     throw error;
   }

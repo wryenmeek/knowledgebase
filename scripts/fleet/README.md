@@ -177,7 +177,7 @@ Run this after every TypeScript edit. `pytest` passing does **not** mean TypeScr
 | `fleet-plan.ts` | `bun plan` | 1 | Planning session, manifest PR |
 | `fleet-dispatch.ts` | `bun dispatch` | 2 | Parallel Jules dispatch |
 | `fleet-merge.ts` | `bun merge` | 3 | Ordered merge with re-dispatch |
-| `resolve-task-prompt.ts` | — | 3 | Read-only sessionId → task prompt lookup for `fleet-merge.yml` conflict recovery |
+| `resolve-task-prompt.ts` | — | 3 | Read-only sessionId → task prompt lookup; imported by `redispatch-task.ts`; standalone operator CLI |
 | `redispatch-task.ts` | — | 3 | `fleet-merge.yml` conflict re-dispatch: resolve prompt, `jules.run`, record the new session on `fleet-state` |
 | `jules-account-probe.ts` | — | ops | Read-only Jules account health diagnostic |
 | `archive-stale-sessions.ts` | — | ops | Bulk-archive stale/zombie sessions |

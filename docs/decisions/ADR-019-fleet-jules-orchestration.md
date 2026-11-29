@@ -440,20 +440,34 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
   replace the resolver call plus inline `bun -e "jules.run(...)"` with
   `bun scripts/fleet/redispatch-task.ts`, a typed CLI that takes all values
   from env vars (`FLEET_SESSION_ID`, `FLEET_FALLBACK_PROMPT`, `JULES_REPO`,
-  `JULES_BASE_BRANCH`; `JULES_API_KEY` stays step-scoped). It resolves the
-  prompt through `resolve-task-prompt.ts` in-process (a resolver error emits a
-  `::warning::` and falls back to the PR body), runs `jules.run`, validates the
-  returned session id, and — when the original session was mapped — upserts
-  `{taskId, sessionId}` into `.fleet/<date>/sessions.json` on `fleet-state`
-  through `persistFleetSessions` (same per-entry merge, argv-safe push,
-  3 attempts; never `main`). The workflow runs `gh pr close` only after the CLI
-  exits 0, so a dispatch or persist failure fails the step and leaves the
-  original PR open. Because the new session id exists only after `jules.run`
-  returns, a persist failure leaves that new session unrecorded; the CLI emits
-  an `::error::` naming it so the operator can archive it or record it by
-  hand. An unmapped original session (PR-body fallback) has no `taskId`, so
-  its replacement is dispatched but not recorded (`::warning::`). Invalid env
-  input exits 2 before any dispatch.
+  `JULES_BASE_BRANCH`; `JULES_API_KEY` stays step-scoped). Invalid env input
+  exits 2 before any dispatch. Prompt resolution goes through the strict
+  `resolveTaskPromptState` in `resolve-task-prompt.ts`, which has four outcomes:
+  - **mapped** — dispatch the prompt from `issue_tasks.json` on `main`, then
+    upsert `{taskId, sessionId}` into `.fleet/<date>/sessions.json` on
+    `fleet-state` through `persistFleetSessions` (same per-entry merge,
+    argv-safe push, 3 attempts; never `main`).
+  - **unmapped** (or no/invalid session id in the PR body, which never reaches
+    the resolver) — dispatch the PR body; the replacement has no `taskId`, so
+    it is not recorded (`::warning::`).
+  - **no-prompt** (the mapped task has no prompt on `main`) — treated like
+    unmapped: dispatch the PR body and do not extend the inconsistent mapping
+    (`::warning::`).
+  - **error** (fleet-state fetch failed, or a `sessions.json`/`issue_tasks.json`
+    is malformed) — `::error::` and exit 1 **before** `jules.run`, so
+    unreadable state is never mistaken for "unmapped".
+
+  The workflow runs `gh pr close` only after the CLI exits 0, so a resolution,
+  dispatch, or persist failure fails the step and leaves the original PR open.
+  Because the new session id exists only after `jules.run` returns, a persist
+  failure leaves that new session unrecorded; the CLI's `::error::` prints the
+  fleet date, `taskId`, and new `sessionId`, and tells the operator to either
+  archive the session in Jules or record `{taskId, sessionId}` in
+  `.fleet/<date>/sessions.json` on `fleet-state` manually before retrying.
+- With #812 and #823, both `fleet-merge.ts` redispatch and `fleet-merge.yml`
+  conflict re-dispatch record the replacement session in the `fleet-state`
+  mapping; the only re-dispatches left unrecorded are PR-body fallbacks
+  (unmapped or no-prompt), which archive joins still skip fail closed.
 
 ### What did not change
 
@@ -463,11 +477,6 @@ and `fleet-merge.ts` (redispatch) could never read it in CI.
 - Missing mappings still fail closed: archive `--apply` refuses current-repo
   sessions it cannot join to an issue, and `fleet-merge.ts` redispatch throws a
   preflight failure.
-- Both `fleet-merge.ts` redispatch and `fleet-merge.yml` conflict re-dispatch
-  now record the replacement session in the `fleet-state` mapping (issues #812
-  and #823); the only re-dispatches left unrecorded are PR-body fallbacks whose
-  original session was never mapped, which archive joins still skip fail
-  closed.
 
 ## References
 

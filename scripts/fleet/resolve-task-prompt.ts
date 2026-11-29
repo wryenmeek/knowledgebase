@@ -14,16 +14,18 @@
 
 /**
  * Resolves the original task prompt for a Jules session ID so the
- * fleet-merge.yml conflict-recovery path can re-dispatch it (issue #812).
+ * fleet-merge.yml conflict-recovery path can re-dispatch it (issues #812, #823).
  *
  * The sessionId -> taskId mapping is read through the shared reader in
  * github/fleet-state.ts (local copy first, then origin/fleet-state, the read
  * order ADR-019 Amendment 5 chose); the prompt comes from
  * `.fleet/<date>/issue_tasks.json` on the protected main checkout.
  *
- * CLI: `FLEET_SESSION_ID=<id> bun scripts/fleet/resolve-task-prompt.ts`
+ * Imported by redispatch-task.ts (strict resolveTaskPromptState, #823).
+ *
+ * Standalone operator CLI: `FLEET_SESSION_ID=<id> bun scripts/fleet/resolve-task-prompt.ts`
  * prints the prompt on stdout, or nothing (exit 0) when the session is not
- * mapped, so the workflow can fall back to the PR body. Exit 2 means invalid
+ * mapped, so the caller can fall back to the PR body. Exit 2 means invalid
  * input. Read-only: never writes the working tree, main, or any remote branch
  * (the only git mutation is the fetch into refs/remotes/origin/fleet-state).
  */
@@ -84,15 +86,26 @@ function readTaskPrompt(issueTasksPath: string, taskId: string): string | null {
 }
 
 /**
- * Scans planning dates newest-first and returns the prompt of the task whose
- * session mapping contains `sessionId`. Dates with a malformed mapping or
- * planning artifact are skipped with a warning. Returns null when no date maps
- * the session.
+ * Outcome of a strict lookup (#823): `mapped` carries the prompt; `unmapped`
+ * means no readable mapping contains the session; `no-prompt` means the
+ * session maps to a task with no prompt on main; `error` means fleet-state or
+ * a planning artifact could not be read, so "unmapped" cannot be trusted.
  */
-export function resolveTaskPromptForSession(
+export type TaskPromptResolution =
+  | { status: "mapped"; resolved: ResolvedTaskPrompt }
+  | { status: "unmapped" }
+  | { status: "no-prompt"; fleetDate: string; taskId: string; source: string }
+  | { status: "error"; reason: string };
+
+function errorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function scanPlanningDates(
   sessionId: string,
-  options: ResolveTaskPromptOptions
-): ResolvedTaskPrompt | null {
+  options: ResolveTaskPromptOptions,
+  strict: boolean
+): TaskPromptResolution {
   if (!SESSION_ID_PATTERN.test(sessionId)) {
     throw new Error(`Invalid Jules session ID "${sessionId}".`);
   }
@@ -100,10 +113,10 @@ export function resolveTaskPromptForSession(
   const fleetRoot = path.join(options.root, ".fleet");
   const dates = listPlanningDates(fleetRoot);
   if (dates.length === 0) {
-    return null;
+    return { status: "unmapped" };
   }
-  if (options.git) {
-    fetchFleetState(options.git, warn);
+  if (options.git && !fetchFleetState(options.git, warn) && strict) {
+    return { status: "error", reason: "could not fetch origin/fleet-state" };
   }
 
   for (const fleetDate of dates) {
@@ -121,15 +134,50 @@ export function resolveTaskPromptForSession(
       const prompt = readTaskPrompt(path.join(fleetRoot, fleetDate, "issue_tasks.json"), entry.taskId);
       if (prompt === null) {
         warn(`Warning: task "${entry.taskId}" mapped from ${mapping.source} has no prompt in ${fleetDate}/issue_tasks.json.`);
-        return null;
+        return { status: "no-prompt", fleetDate, taskId: entry.taskId, source: mapping.source };
       }
-      return { fleetDate, taskId: entry.taskId, prompt, source: mapping.source, sessions: mapping.sessions };
+      return {
+        status: "mapped",
+        resolved: { fleetDate, taskId: entry.taskId, prompt, source: mapping.source, sessions: mapping.sessions },
+      };
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      warn(`Warning: skipping fleet date ${fleetDate}: ${detail}`);
+      if (strict) {
+        return { status: "error", reason: `fleet date ${fleetDate}: ${errorDetail(error)}` };
+      }
+      warn(`Warning: skipping fleet date ${fleetDate}: ${errorDetail(error)}`);
     }
   }
-  return null;
+  return { status: "unmapped" };
+}
+
+/**
+ * Lenient lookup for the standalone CLI: scans planning dates newest-first,
+ * skipping dates with a malformed mapping or planning artifact (with a
+ * warning) and treating a failed fleet-state fetch as a warning. Returns null
+ * when no prompt is found.
+ */
+export function resolveTaskPromptForSession(
+  sessionId: string,
+  options: ResolveTaskPromptOptions
+): ResolvedTaskPrompt | null {
+  const result = scanPlanningDates(sessionId, options, false);
+  return result.status === "mapped" ? result.resolved : null;
+}
+
+/**
+ * Fail-closed lookup used by redispatch-task.ts: a failed fleet-state fetch or
+ * any malformed `sessions.json`/`issue_tasks.json` yields `error` instead of
+ * being skipped, so the caller can refuse to re-dispatch.
+ */
+export function resolveTaskPromptState(
+  sessionId: string,
+  options: ResolveTaskPromptOptions
+): TaskPromptResolution {
+  try {
+    return scanPlanningDates(sessionId, options, true);
+  } catch (error) {
+    return { status: "error", reason: errorDetail(error) };
+  }
 }
 
 export function main(env: NodeJS.ProcessEnv = process.env): number {

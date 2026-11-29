@@ -56,10 +56,14 @@ PR_BODY = (
     f"(https://jules.google.com/task/{SESSION_ID}) started by @owner*"
 )
 JULES_SDK_STUB = f"""import fs from "node:fs";
+import {{ execFileSync }} from "node:child_process";
 export const jules = {{
   async run(request) {{
     if (process.env.JULES_STUB_FAIL) throw new Error("stub jules failure");
     fs.writeFileSync(process.env.JULES_STUB_PROMPT_FILE, request.prompt);
+    if (process.env.JULES_STUB_DELETE_FLEET_STATE) {{
+      execFileSync("git", ["--git-dir", process.env.JULES_STUB_DELETE_FLEET_STATE, "update-ref", "-d", "refs/heads/fleet-state"]);
+    }}
     return {{ id: "{NEW_SESSION_ID}" }};
   }},
 }};
@@ -119,8 +123,6 @@ def _write_executable(path: Path, body: str) -> None:
 def _prepare(
     tmp_path: Path,
     fleet_state_sessions: str | None,
-    *,
-    local_sessions: str | None = None,
 ) -> tuple[Path, dict[str, str], Path]:
     bun = _bun_binary()
     if bun is None:
@@ -142,8 +144,6 @@ def _prepare(
         '{"name": "@google/jules-sdk", "type": "module", "main": "index.js"}', encoding="utf-8"
     )
     (sdk / "index.js").write_text(JULES_SDK_STUB, encoding="utf-8")
-    if local_sessions is not None:
-        (repo / SESSIONS_REL).write_text(local_sessions, encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -250,37 +250,53 @@ def test_conflict_recovery_falls_back_to_pr_body_when_session_unmapped(
 
 
 @STEPS
-def test_conflict_recovery_falls_back_when_fleet_state_branch_missing(
+def test_conflict_recovery_fails_closed_when_fleet_state_unreadable(
     tmp_path: Path, step_name: str
 ) -> None:
+    # Replaces the old resolver-failure fallback: an unreadable mapping must
+    # not be mistaken for "unmapped", so nothing is dispatched or closed.
     repo, env, root = _prepare(tmp_path, None)
 
     result = _run_step(step_name, repo, env)
 
-    assert result.returncode == 0, result.stderr
-    assert (root / "prompt.txt").read_text(encoding="utf-8") == PR_BODY
-    assert "could not fetch origin/fleet-state" in result.stderr
+    assert result.returncode != 0
+    assert not (root / "prompt.txt").exists(), "jules.run must not be called"
+    assert "::error::Cannot read the fleet session mapping" in result.stdout
     assert "Cannot find module" not in result.stderr
-    _assert_redispatched_before_close(root)
+    assert not any(c.startswith("gh pr close") for c in _calls(root))
+
+
+@STEPS
+def test_conflict_recovery_fails_closed_on_malformed_fleet_state_mapping(
+    tmp_path: Path, step_name: str
+) -> None:
+    repo, env, root = _prepare(tmp_path, "{not json")
+
+    result = _run_step(step_name, repo, env)
+
+    assert result.returncode != 0
+    assert not (root / "prompt.txt").exists()
+    assert "Malformed fleet session mapping" in result.stdout
+    assert not any(c.startswith("gh pr close") for c in _calls(root))
 
 
 @STEPS
 def test_conflict_recovery_keeps_pr_open_when_persist_fails(
     tmp_path: Path, step_name: str
 ) -> None:
-    # Mapped locally, but there is no fleet-state branch to persist the new
-    # session to: the step must fail and never close the original PR.
-    repo, env, root = _prepare(
-        tmp_path,
-        None,
-        local_sessions=json.dumps([{"taskId": "task-one", "sessionId": SESSION_ID}]),
-    )
+    # fleet-state disappears between the lookup and the persist (the stub
+    # deletes it during jules.run): the step must fail and keep the PR open.
+    repo, env, root = _prepare(tmp_path, json.dumps([{"taskId": "task-one", "sessionId": SESSION_ID}]))
+    main_before = _origin_show(root, "main")
 
-    result = _run_step(step_name, repo, env)
+    result = _run_step(
+        step_name, repo, {**env, "JULES_STUB_DELETE_FLEET_STATE": str(root / "origin.git")}
+    )
 
     assert result.returncode != 0
     assert (root / "prompt.txt").read_text(encoding="utf-8") == "Original prompt from main"
-    assert f"::error::New Jules session {NEW_SESSION_ID}" in result.stdout
+    assert f"::error::New Jules session {NEW_SESSION_ID} (fleet date {DATE}, task \"task-one\")" in result.stdout
+    assert _origin_show(root, "main") == main_before
     assert not any(c.startswith("gh pr close") for c in _calls(root))
 
 
